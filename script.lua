@@ -337,6 +337,8 @@ local cfg = {
 		avoidmobs = true,
 		killAphid = true,
 		snail = false,
+		snailprecise = true,
+		snailpreciseMark = true,
 		killmondochick = false,
 		lootmondo = false,
 		mondochicktime = 15,
@@ -672,6 +674,7 @@ local cfg = {
 		conversions = 2,
 		prog = false,
 		saveslot = true,
+		gather = true,
 		progblender = true,
 		route = false,
 		hiddenstickers = false,
@@ -5728,7 +5731,7 @@ do
 			tracked.marks[n] = true
 		elseif L == "Bubble" and (cfg.autofarm.farmbubbles or cfg.autofarm.autopopstar or cfg.face.bubbles or cfg.face.gbubbles) then
 			tracked.bubbles[n] = true
-		elseif L == "Crosshair" and not state.precise and (cfg.autofarm.farmprecise or cfg.autofarm.farmprecisemark or cfg.convert.standInPrecise) then
+		elseif L == "Crosshair" and not state.precise and (cfg.autofarm.farmprecise or cfg.autofarm.farmprecisemark or cfg.convert.standInPrecise or cfg.combat.snailprecise ~= false or cfg.combat.snailpreciseMark ~= false) then
 			tracked.precise[n] = true
 		elseif L == "DustBunnyInstance" and cfg.autofarm.farmfuzzbombs then
 			tracked.fuzzbombs[n] = true
@@ -5900,7 +5903,7 @@ do
 
 	watchStations = function(enable)
 		if not enable or connections:Get("stations") then
-			if not enable and not cfg.autofarm.farmprecise and not cfg.autofarm.farmprecisemark and not cfg.convert.standInPrecise then
+			if not enable and not cfg.autofarm.farmprecise and not cfg.autofarm.farmprecisemark and not cfg.convert.standInPrecise and cfg.combat.snailprecise == false and cfg.combat.snailpreciseMark == false then
 				connections:Cancel("stations")
 				connections:Cancel("stations2")
 			end
@@ -45430,6 +45433,14 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			local flameOverride = nil
 			local autofarm = cfg.autofarm
 
+			-- [PATCH] Stump Snail: dung 2 cong tac rieng (nhat Precise toi x10 / nhat Precise Mark va dung trong do)
+			if opts.snailPrecise then
+				autofarm = setmetatable({
+					farmprecise = cfg.combat.snailprecise ~= false,
+					farmprecisemark = cfg.combat.snailpreciseMark ~= false,
+				}, { __index = cfg.autofarm })
+			end
+
 			if not (not autofarm.autoxflame or not (not opts.rbc and not opts.nowait and not opts.avoid and not opts.petals and not opts.dupedtokens and not opts.ignorefield and not opts.range and not opts.origin)) then
 				for _, child in ipairs(state.passivesgrid:GetChildren()) do
 					local BG = child:FindFirstChild("BG")
@@ -53907,23 +53918,72 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 			end
 
-			local v147, v148, v149
+			-- [PATCH] thieu nguyen lieu cho `count` -> craft truoc so luong toi da dang du nguyen lieu
+			-- (vd can 150 nhung chi du cho 130 -> craft 130 truoc, phan con lai de luot sau)
+			local fullCount = count
 
-			for _, missingIngredient in v147, v148, v149 do
+			if #missingIngredients > 0 and count > 1 then
+				local function canCraft(c)
+					for _, ingredient in ipairs(recipeInfo.Ingredients) do
+						local req = { Category = ingredient.Category, Type = ingredient.Type, Amount = ingredient.Amount * c }
+
+						if not secureCall(gameApi.ItemPackages.PlayerHas, req, playerCache) then
+							return false
+						end
+					end
+
+					return true
+				end
+
+				local lo, hi = 0, count - 1
+
+				while lo < hi do
+					local mid = math.ceil((lo + hi) / 2)
+
+					if canCraft(mid) then
+						lo = mid
+					else
+						hi = mid - 1
+					end
+				end
+
+				if lo >= 1 then
+					logger.log(logPrefix, "Partial craft x" .. lo .. " of x" .. fullCount, recipe)
+					count = lo
+					missingIngredients = {}
+				end
+			end
+
+			-- [PATCH] ban deobf bi loi vong lap nil -> lap qua missingIngredients
+			for _, missingIngredient in ipairs(missingIngredients) do
+				local eggs = playerCache.Eggs
+				local haveAmount = eggs and eggs[missingIngredient.Type] or 0
+				local deficit = math.max(missingIngredient.Amount - haveAmount, 1)
+
+				puffPatch.craftLabel("Blender: " .. recipe .. " x" .. count .. " - missing " .. missingIngredient.Type .. " " .. haveAmount .. "/" .. missingIngredient.Amount)
+
 				if cfg.toys.progblender then
 					logger.log(logPrefix, "Crafting x" .. count, recipe)
-					logger.log(logPrefix, "Missing x" .. missingIngredient.Amount, missingIngredient.Type)
+					logger.log(logPrefix, "Missing x" .. deficit, missingIngredient.Type)
 				end
+
+				local gathering = false
 
 				if locations.blender[missingIngredient.Type] then
-					useBlender(missingIngredient.Type, missingIngredient.Amount, speedUp, logPrefix)
+					-- chi craft phan con thieu cua nguyen lieu nay (khong craft thua)
+					useBlender(missingIngredient.Type, deficit, speedUp, logPrefix)
+				elseif cfg.toys.gather ~= false and puffPatch.gatherFields[missingIngredient.Type] then
+					-- thieu nguyen lieu co ban (Sunflower Seed/Pineapple/...) -> tu di farm field tuong ung
+					gathering = true
+					puffPatch.gather(missingIngredient.Type, missingIngredient.Amount)
 				end
 
-				setTimer("Blender", os.time() + 15)
+				setTimer("Blender", os.time() + (gathering and 1 or 15))
 				return
 			end
 
 			logger.log(logPrefix, "Crafting x" .. count, recipe)
+			puffPatch.craftLabel("Blender: crafting " .. recipe .. " x" .. count .. (count < fullCount and (" (con thieu x" .. (fullCount - count) .. ")") or ""))
 			goTo(workspace.Toys.Blender.Platform.Position, "Blender")
 			local BlenderCommand = gameApi:Event("BlenderCommand", "PlaceOrder", { Recipe = recipe, Count = count })
 
@@ -56435,6 +56495,87 @@ puffPatch.run = function(...)
 	end
 end
 
+-- Auto Progression: tu di kiem nguyen lieu con thieu cho Blender
+puffPatch.gatherFields = {
+	["Sunflower Seed"] = "Sunflower Field",
+	["Pineapple"] = "Pineapple Patch",
+	["Strawberry"] = "Strawberry Field",
+	["Blueberry"] = "Blue Flower Field",
+	["Coconut"] = "Coconut Field",
+}
+
+puffPatch.craftLabel = function(text)
+	local label = controls and controls["Next Craft"]
+	if label then
+		label.Text = text
+	end
+end
+
+puffPatch.gather = function(item, needed)
+	local fieldName = puffPatch.gatherFields[item]
+	if not fieldName then
+		return false
+	end
+
+	if not availableFields[fieldName] then
+		logger.warn("Auto Progression: khong the farm", item, "- chua mo", fieldName)
+		return false
+	end
+
+	local function owned()
+		local eggs = gameApi:Cache().Eggs
+		return eggs and eggs[item] or 0
+	end
+
+	if owned() >= needed then
+		return true
+	end
+
+	logger.log("Auto Progression: farming", item, "x" .. (needed - owned()), "at", fieldName)
+	setField(fieldName)
+	local now = os.clock()
+	local lastUpdate = 0
+
+	while os.clock() - now < 240 do
+		if not RunService.Heartbeat:Wait() then
+			break
+		end
+
+		if os.clock() - lastUpdate > 5 then
+			lastUpdate = os.clock()
+			pcall(gameApi.CacheUpdate, gameApi)
+			puffPatch.craftLabel("Gathering " .. item .. ": " .. owned() .. "/" .. needed .. " (" .. fieldName .. ")")
+		end
+
+		if owned() >= needed then
+			logger.log("Auto Progression: da du", item, "x" .. needed)
+			return true
+		end
+
+		if not cfg.convert.convertHoney and not cfg.convert.convertHiveBalloon or not shouldConvert(true) then
+			goToField()
+
+			if cfg.combat.avoidmobs then
+				getAggroMobs()
+			end
+
+			if not (not cfg.autofarm.autosprinkler or farmState.field == fieldName) then
+				farmState:Handle()
+			end
+
+			if cfg.face.shiftlock then
+				input:handleShiftLock(true)
+			end
+
+			farmStep({ loot = true })
+		elseif shouldConvert() then
+			convertHoney()
+		end
+	end
+
+	return false
+end
+
 local function destroyTotems()
 	for k in pairs(tracked.totems) do
 		local Part = k:FindFirstChild("Part")
@@ -57847,7 +57988,7 @@ do
 			input:handleShiftLock(true)
 		end
 
-		farmStep({ avoid = { [state.stumpsnail.Position] = 25 }, skipoverlap = true })
+		farmStep({ avoid = { [state.stumpsnail.Position] = 25 }, skipoverlap = true, snailPrecise = true })
 		error("return", 0)
 	end
 
@@ -63485,7 +63626,14 @@ do
 							if cfg.toys.progblender then
 								logger.log("Auto Progression (" .. blenderItem.Item .. "):", "Missing x" .. blenderItem.Cost.Amount - (playerData.Eggs[type_] or 0), type_)
 							end
+
+							puffPatch.craftLabel("Need " .. type_ .. " " .. (playerData.Eggs[type_] or 0) .. "/" .. blenderItem.Cost.Amount .. " (for " .. blenderItem.Item .. ")")
+
+							if cfg.toys.gather ~= false and puffPatch.gatherFields[type_] then
+								puffPatch.gather(type_, blenderItem.Cost.Amount)
+							end
 						else
+							puffPatch.craftLabel("Next craft: " .. type_ .. " x" .. blenderItem.Cost.Amount - (playerData.Eggs[type_] or 0) .. " (for " .. blenderItem.Item .. ")")
 							useBlender(type_, blenderItem.Cost.Amount - (playerData.Eggs[type_] or 0), blenderItem.Tickets, blenderItem.Item .. ":")
 						end
 					end
@@ -65250,6 +65398,24 @@ which bees and get all 3 targets if
 				commandoFolder.AddSwitch("Respawn When Shell", nil, "combat", "commandoshell")
 				commandoFolder.AddSwitch("Help Alt", nil, "combat", "commandohelp")
 				snailFolder.AddSwitch("Train Stump Snail", nil, "combat", "snail")
+
+				-- [PATCH] 2 cong tac Precise cho Stump Snail (mac dinh bat)
+				if cfg.combat.snailprecise == nil then
+					cfg.combat.snailprecise = true
+				end
+
+				if cfg.combat.snailpreciseMark == nil then
+					cfg.combat.snailpreciseMark = true
+				end
+
+				snailFolder.AddSwitch("Snail: Collect Precise (to x10)", function(n)
+					watchStations(n)
+				end, "combat", "snailprecise", { Tooltip = "While fighting Stump Snail:\ncollect Precise until x10" })
+
+				snailFolder.AddSwitch("Snail: Precise Mark (stand inside)", function(n)
+					watchStations(n)
+				end, "combat", "snailpreciseMark", { Tooltip = "At x10 collect the Precise Mark\nand stand inside it" })
+
 				snailFolder.AddSwitch("Auto Shell Amulet", nil, "amulet", "snail")
 				snailFolder.AddSwitch("Auto Keep Old", nil, "amulet", "snail2")
 				snailFolder.AddAmuletModal("Shell Amulet", "snail")
@@ -66060,7 +66226,9 @@ which bees and get all 3 targets if
 			Progression.AddLabel("Default route is blue.")
 			controls["Next Item"] = Progression.AddLabel("Next item: ?")
 			controls["Hive Slot"] = Progression.AddLabel("Next hive slot: 0?")
+			controls["Next Craft"] = Progression.AddLabel("Next craft: ?")
 			controls["Auto Progression"] = Progression.AddSwitch("Auto Progression", nil, "toys", "prog")
+			Progression.AddSwitch("Auto Gather Blender Ingredients", nil, "toys", "gather", { Tooltip = "When the Blender is missing ingredients\n(Sunflower Seed, Pineapple, Strawberry, Blueberry, Coconut)\nfarm the matching field until you have enough,\nthen go back to craft" })
 			Progression.AddSwitch("Save Honey For Hive Slot", nil, "toys", "saveslot", { Tooltip = "When the hive is full and a hive slot is needed,\ndo not spend honey on other items\nuntil the slot is bought" })
 			Progression.AddSwitch("Show Blender Messages", nil, "toys", "progblender")
 
@@ -66092,6 +66260,92 @@ which bees and get all 3 targets if
 				cfg.toys.route = false
 				saveConfig()
 			end, 90)
+
+			-- Them / xoa item trong route truc tiep bang UI (khong can sua code)
+			local routeItemNames, routeSeen = {}, {}
+			local function addRouteName(name)
+				if type(name) == "string" and not routeSeen[name] then
+					routeSeen[name] = true
+					table.insert(routeItemNames, name)
+				end
+			end
+
+			for _, category in ipairs({ "tools", "backpacks", "masks", "guards", "boots", "belts", "sprinklers", "gliders", "planters" }) do
+				for _, name in ipairs(remoteData.items[category] or {}) do
+					addRouteName(name)
+				end
+			end
+
+			for _, step in ipairs(remoteData.default) do
+				if step.Type == "Purchase" and type(step.Data) == "table" then
+					for _, name in ipairs(step.Data) do
+						addRouteName(name)
+					end
+				end
+			end
+
+			local function editRoute(itemName, remove)
+				if type(itemName) ~= "string" or itemName == "" then
+					ui.Notify("Auto Progression", "Select an item first")
+					return
+				end
+
+				local route = cfg.toys.route
+				if not route then
+					route = HttpService:JSONDecode(HttpService:JSONEncode(remoteData.default))
+				end
+
+				local found = false
+				local lastPurchase = nil
+
+				for _, step in ipairs(route) do
+					if step.Type == "Purchase" and type(step.Data) == "table" then
+						lastPurchase = step
+
+						for i = #step.Data, 1, -1 do
+							if step.Data[i] == itemName then
+								found = true
+
+								if remove then
+									table.remove(step.Data, i)
+								end
+							end
+						end
+					end
+				end
+
+				if remove then
+					if not found then
+						ui.Notify("Auto Progression", itemName .. " is not in the route")
+						return
+					end
+				else
+					if found then
+						ui.Notify("Auto Progression", itemName .. " is already in the route")
+						return
+					end
+
+					if lastPurchase then
+						table.insert(lastPurchase.Data, itemName)
+					else
+						table.insert(route, { Type = "Purchase", Craft = true, BlenderTickets = false, Bees = 0, Data = { itemName } })
+					end
+				end
+
+				cfg.toys.route = route
+				saveConfig()
+				ui.Notify("Auto Progression", (remove and "Removed " or "Added ") .. itemName .. (remove and " from the route" or " to the end of the route"))
+			end
+
+			Progression.AddDropdown("Route Item", routeItemNames, nil, nil, "toys", "routeitem")
+
+			Progression.AddButton("Add To Route", function()
+				editRoute(cfg.toys.routeitem, false)
+			end, 95)
+
+			Progression.AddButton("Remove From Route", function()
+				editRoute(cfg.toys.routeitem, true)
+			end, 120)
 
 			local dapperShopFolder = toys.AddFolder("Dapper Bear Shop", true)
 			controls["Auto Beequips"] = dapperShopFolder.AddSwitch("Auto Buy Beequips", nil, "misc", "bqbuy")
