@@ -62881,15 +62881,14 @@ do
 				"PlentyPlanter",
 			},
 		},
-		HatchEgg = function()
-			local honeycomb, v135
+		-- [PATCH] ban deobf lam mat tham so (progression, honeycomb, eggType) -> pairs(nil) gay loi "invalid argument"
+		HatchEgg = function(progression, honeycomb, eggType)
+			local v135 = true
 
 			for k in pairs(honeycomb) do
 				v135 = nil
 				break
 			end
-
-			local eggType, progression
 
 			if not v135 then
 				local emptyCell
