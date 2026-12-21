@@ -407,6 +407,11 @@ local cfg = {
 		method = "Shift Lock",
 	},
 	hive = {
+		autolevel = false,
+		buytreats = true,
+		buyall = false,
+		targetlevel = 10,
+		focuslevel = true,
 		bee = false,
 		mutas3 = false,
 		feedtype = "Bitterberry",
@@ -1640,7 +1645,7 @@ do
 		end
 	end))
 
-	local title = "Khoa 1% + Claude 99% v2"
+	local title = "Khoa 1% + Claude 99% v7"
 	local uicolor = _G.uicolor and _G.uicolor or Color3.fromRGB(41, 74, 122)
 	local isDesktop = ScreenGui.AbsoluteSize.X >= 850 and ScreenGui.AbsoluteSize.Y >= 500
 
@@ -56743,6 +56748,182 @@ puffPatch.bqRun = function()
 	end
 end
 
+-- [Auto Level Up Hive]
+-- bond given by one treat on THIS account, measured from a real feed
+puffPatch.treatBond = function()
+	return 10 * (puffPatch.bondPercent or 100) / 100
+end
+
+puffPatch.learnBond = function(before, honeycomb, col, row, treats)
+	local bee = honeycomb and honeycomb[col] and honeycomb[col][row]
+	if not bee or treats < 1 then
+		return
+	end
+	local percent = math.floor((bee.Bond - before) / (treats * 10) * 100 + 0.5)
+	if percent >= 100 and percent <= 500 and percent ~= puffPatch.bondPercent then
+		puffPatch.bondPercent = percent
+		logger.log("Bond From Treats: " .. percent .. "%")
+	end
+end
+
+puffPatch.levelBees = function()
+	local target, bees = cfg.hive.targetlevel, {}
+	for col, column in pairs(gameApi:Cache("Honeycomb") or {}) do
+		for row, bee in pairs(column) do
+			if bee.Lvl and bee.Lvl < target and questData.bond[bee.Lvl] then
+				local nextTreats = math.ceil((questData.bond[bee.Lvl] - bee.Bond) / puffPatch.treatBond())
+				local allTreats = math.ceil(((questData.bond[target - 1] or questData.bond[bee.Lvl]) - bee.Bond) / puffPatch.treatBond())
+				table.insert(bees, { col = col, row = row, bond = bee.Bond, lvl = bee.Lvl, next = math.max(nextTreats, 1), all = math.max(allTreats, 1) })
+			end
+		end
+	end
+	-- lowest level first, so the whole hive goes up one level at a time
+	table.sort(bees, function(a, b)
+		if cfg.hive.focuslevel and a.lvl ~= b.lvl then
+			return a.lvl < b.lvl
+		end
+		return a.next < b.next
+	end)
+	return bees
+end
+
+puffPatch.treatPrice = function(amount)
+	local cost = secureCall(gameApi.ItemPackages.GetCost, { Category = "Eggs", Type = "Treat", Amount = amount }, gameApi:Cache())
+	cost = cost and (cost[1] or cost)
+	return cost and cost.Amount or amount * 10000
+end
+
+puffPatch.levelTotal = function(bees)
+	local total = 0
+	for _, bee in ipairs(bees) do
+		total += bee.all
+	end
+	return math.max(total - (gameApi:Cache().Eggs.Treat or 0), 0)
+end
+
+puffPatch.levelRefresh = function()
+	local label = controls and controls["Honey Needed"]
+	if not label then
+		return
+	end
+	local missing = puffPatch.levelTotal(puffPatch.levelBees())
+	label.Text = "Honey Needed: " .. (missing > 0 and formatNumber(puffPatch.treatPrice(missing)) or "0")
+
+	local bees, left = puffPatch.levelBees(), 0
+	local lowest = cfg.hive.targetlevel
+	for _, bee in ipairs(bees) do
+		if bee.lvl < lowest then
+			lowest, left = bee.lvl, 0
+		end
+		if bee.lvl == lowest then
+			left += 1
+		end
+	end
+	controls["Level Focus"].Text = left > 0 and "Next: Lv " .. lowest + 1 .. " (" .. left .. " bees left)" or "All bees reached target"
+	controls["Bond Bonus"].Text = "Bond From Treats: " .. (puffPatch.bondPercent and puffPatch.bondPercent .. "%" or "checking on first feed")
+end
+
+-- position saved by the "Set Treat Shop Here" button, shared by all configs
+puffPatch.goTreatShop = function()
+	local x, y, z
+	if isfile("atlas-treatshop.txt") then
+		x, y, z = string.match(readfile("atlas-treatshop.txt"), "([^,]+),([^,]+),([^,]+)")
+	end
+	if not x then
+		ui.Notify("Treat Shop", "Stand at the Treat Shop, then press\nSet Treat Shop Here")
+		return false
+	end
+	local position = Vector3.new(tonumber(x), tonumber(y), tonumber(z))
+	goTo(position, "Treat Shop")
+	task.wait(0.5)
+	-- never buy from far away
+	return distanceTo(position, true) < 12
+end
+
+puffPatch.buyTreats = function(amount)
+	if localPlayer.CoreStats.Honey.Value < puffPatch.treatPrice(amount) then
+		return false
+	end
+	logger.log("Auto Level: buying " .. amount .. " treats")
+	if not puffPatch.goTreatShop() then
+		return false
+	end
+	task.wait(0.25)
+	if not gameApi:Event("ItemPackageEvent", "Purchase", { Category = "Eggs", Type = "Treat", Amount = amount }) then
+		logger.warn("Auto Level: failed to buy treats")
+		return false
+	end
+	gameApi:CacheUpdate()
+	return true
+end
+
+puffPatch.levelRun = function()
+	for _ = 1, 50 do
+		if not cfg.hive.autolevel then
+			break
+		end
+		local bees = puffPatch.levelBees()
+		if #bees == 0 then
+			break
+		end
+		local bee = bees[1]
+		local probe = not puffPatch.bondPercent
+		if probe then
+			-- at most a third of the estimate: safe even with a very high bonus
+			bee.next = math.clamp(math.floor(bee.next / 3), 1, 10)
+		end
+		local have = gameApi:Cache().Eggs.Treat or 0
+		if have < bee.next then
+			if not cfg.hive.buytreats then
+				break
+			end
+			-- Buy All At Once waits for honey for the whole hive, otherwise one level of one bee
+			local amount = (cfg.hive.buyall and not probe) and puffPatch.levelTotal(bees) or bee.next - have
+			if not puffPatch.buyTreats(amount) then
+				break
+			end
+		end
+
+		if distanceTo(localPlayer.SpawnPos.Value.Position, true) > 9 then
+			goTo(localPlayer.SpawnPos.Value.Position, "Hive")
+			task.wait(0.5)
+		end
+
+		local treats, ok, honeycomb, discovered, uses = gameApi:Event("ConstructHiveCellFromEgg", tonumber(string.sub(bee.col, 2)), tonumber(string.sub(bee.row, 2)), "Treat", bee.next, false)
+		if not ok then
+			logger.warn("Auto Level: failed to feed bee")
+			break
+		end
+		gameApi:CacheSet({ "Eggs", "Treat" }, treats)
+		gameApi:CacheSet("Honeycomb", honeycomb)
+		gameApi:CacheSet("DiscoveredBees", discovered)
+		gameApi:CacheSet({ "Totals", "EggUses" }, uses)
+		puffPatch.learnBond(bee.bond, honeycomb, bee.col, bee.row, bee.next)
+		puffPatch.levelRefresh()
+		task.wait(0.3)
+	end
+end
+
+puffPatch.levelUI = function(tab)
+	local folder = tab.AddFolder("Auto Level Hive", true)
+	folder.AddSwitch("Auto Level Up Hive", nil, "hive", "autolevel")
+	folder.AddSwitch("Auto Buy Treats", nil, "hive", "buytreats")
+	folder.AddSwitch("Buy All At Once", nil, "hive", "buyall")
+	folder.AddSlider("Target Level", function()
+		puffPatch.levelRefresh()
+	end, 2, 25, "hive", "targetlevel")
+	folder.AddSwitch("Focus Level", puffPatch.levelRefresh, "hive", "focuslevel", { Tooltip = "Every bee reaches the next level\nbefore any bee goes higher" })
+	controls["Level Focus"] = folder.AddLabel("Next: -")
+	controls["Bond Bonus"] = folder.AddLabel("Bond From Treats: -")
+	controls["Honey Needed"] = folder.AddLabel("Honey Needed: 0?")
+	folder.AddButton("Refresh Honey", puffPatch.levelRefresh, 110)
+	folder.AddButton("Set Treat Shop Here", function()
+		local position = getRootPart().Position
+		writefile("atlas-treatshop.txt", position.X .. "," .. position.Y .. "," .. position.Z)
+		ui.Notify("Treat Shop", "Position saved")
+	end, 140)
+end
+
 puffPatch.bqUI = function(tab)
 	local folder = tab.AddFolder("Auto Blender", true)
 	local amount = 1
@@ -60185,8 +60366,61 @@ do
 									end
 								end
 
-								if not v140 or not inventory:Has({ Treat = math.ceil(v140.Needed / 10) }) then
+								if not v140 then
 									continue
+								end
+
+								local function missingTreats(bee)
+									return math.ceil(bee.Needed / puffPatch.treatBond()) - (gameApi:Cache().Eggs.Treat or 0)
+								end
+
+								local function treatPackage(amount)
+									return { Category = "Eggs", Type = "Treat", Amount = amount }
+								end
+
+								-- buy treats for one bee, one level at a time (no need to save up for the whole hive)
+								local missing = missingTreats(v140)
+
+								if missing > 0 then
+									if not autoquest.treats then
+										continue
+									end
+
+									if not gameApi:CanBuy(gameApi:Cache(), nil, treatPackage(missing)) then
+										-- not enough honey for this bee: take the cheapest one below the target level
+										for k, column in pairs(Honeycomb) do
+											for k2, bee in pairs(column) do
+												if bee.Lvl < tonumber(level) and questData.bond[bee.Lvl] then
+													local needed = questData.bond[bee.Lvl] - bee.Bond
+
+													if needed < v140.Needed then
+														v140 = { Col = k, Row = k2, Needed = needed }
+													end
+												end
+											end
+										end
+
+										missing = missingTreats(v140)
+									end
+
+									if missing > 0 then
+										if not gameApi:CanBuy(gameApi:Cache(), nil, treatPackage(missing)) then
+											continue
+										end
+
+										logger.log("Buying " .. missing .. " treats for one bee level")
+										if not puffPatch.goTreatShop() then
+											continue
+										end
+										task.wait(0.25)
+
+										if not gameApi:Event("ItemPackageEvent", "Purchase", treatPackage(missing)) then
+											logger.warn("Failed to buy treats")
+											continue
+										end
+
+										gameApi:CacheUpdate()
+									end
 								end
 
 								if not v134.Progress or not v134.Level then
@@ -60195,14 +60429,14 @@ do
 
 								local col = v140.Col
 								local row = v140.Row
-								questData:Status("Auto Quest: Feeding x" .. math.ceil(v140.Needed / 10), "Treats to bee at", col, row)
+								questData:Status("Auto Quest: Feeding x" .. math.ceil(v140.Needed / puffPatch.treatBond()), "Treats to bee at", col, row)
 
 								if distanceTo(localPlayer.SpawnPos.Value.Position, true) > 9 then
 									goTo(localPlayer.SpawnPos.Value.Position, "Hive")
 									task.wait(0.5)
 								end
 
-								local ConstructHiveCellFromEgg, v141, v142, v143, v144 = gameApi:Event("ConstructHiveCellFromEgg", tonumber(string.sub(v140.Col, 2)), tonumber(string.sub(v140.Row, 2)), "Treat", math.ceil(v140.Needed / 10), false)
+								local ConstructHiveCellFromEgg, v141, v142, v143, v144 = gameApi:Event("ConstructHiveCellFromEgg", tonumber(string.sub(v140.Col, 2)), tonumber(string.sub(v140.Row, 2)), "Treat", math.ceil(v140.Needed / puffPatch.treatBond()), false)
 
 								if not v141 then
 									logger.warn("Failed to feed bee")
@@ -64262,6 +64496,10 @@ do
 			puffPatch.bqRun()
 		end
 
+		if cfg.hive.autolevel then
+			puffPatch.levelRun()
+		end
+
 		local autofarm = cfg.autofarm
 		local toys = cfg.toys
 
@@ -66921,6 +67159,7 @@ which bees and get all 3 targets if
 				editRoute(cfg.toys.routeitem, true)
 			end, 120)
 
+			puffPatch.levelUI(toys)
 			puffPatch.bqUI(toys)
 
 			local dapperShopFolder = toys.AddFolder("Dapper Bear Shop", true)
