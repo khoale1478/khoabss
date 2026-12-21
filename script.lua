@@ -1640,7 +1640,7 @@ do
 		end
 	end))
 
-	local title = "Khoa + Claude"
+	local title = "Khoa 1% + Claude 99%"
 	local uicolor = _G.uicolor and _G.uicolor or Color3.fromRGB(41, 74, 122)
 	local isDesktop = ScreenGui.AbsoluteSize.X >= 850 and ScreenGui.AbsoluteSize.Y >= 500
 
@@ -65256,7 +65256,7 @@ do
 				patternFolder = farming.AddFolder("Natro Patterns")
 				faceFolder = farming.AddFolder("Face Settings")
 				Puffshrooms = farming.AddFolder("Puffshrooms", true)
-				TurpFarm = farming.AddFolder("Turp Farm (by Khoa + Claude)", true)
+				TurpFarm = farming.AddFolder("Turp Farm (by Khoa 1% + Claude 99%)", true)
 				followFolder = farming.AddFolder("Follow Player", true)
 				Badges = farming.AddFolder("Badges", true)
 
@@ -67987,7 +67987,18 @@ more accurate dodging]],
 					else
 						writefile("atlas-" .. localPlayer.Name .. ".json", config2 .. ".json")
 						task.wait(0.1)
-						loadstring(game:HttpGet("https://raw.githubusercontent.com/khoale1478/khoabss/main/script.lua"))()
+						local loader = 'loadstring(game:HttpGet("https://raw.githubusercontent.com/khoale1478/khoabss/main/script.lua"))()'
+						local queue = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
+						if queue then
+							-- rejoin this same server and run the script again
+							queue(loader)
+							ui.Notify("Config", "Rejoining to load " .. config2)
+							_G.khoaRejoin = true
+							TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, localPlayer)
+						else
+							ui.Notify("Config", "Your executor cannot auto run after rejoin, reloading here")
+							loadstring(loader)()
+						end
 					end
 				end, 86)
 
