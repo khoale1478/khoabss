@@ -1081,6 +1081,7 @@ local locations = {
 	["Petal Shop"] = Vector3.new(-500, 50, 450),
 	EventShop = Vector3.new(-230, 16, 400),
 	BasicEggShop = Vector3.new(-140, 2, 240),
+	TreatShop = Vector3.new(-221.2, 5.5, 89.5),
 	BasicShop = Vector3.new(77, 5, 293),
 	ProShop = Vector3.new(165, 69, -155),
 	BlueHQ = Vector3.new(282, 5, 83),
@@ -56823,21 +56824,95 @@ puffPatch.levelRefresh = function()
 	controls["Bond Bonus"].Text = "Bond From Treats: " .. (puffPatch.bondPercent and puffPatch.bondPercent .. "%" or "checking on first feed")
 end
 
--- position saved by the "Set Treat Shop Here" button, shared by all configs
-puffPatch.goTreatShop = function()
-	local x, y, z
-	if isfile("atlas-treatshop.txt") then
-		x, y, z = string.match(readfile("atlas-treatshop.txt"), "([^,]+),([^,]+),([^,]+)")
+-- Treat Shop is found automatically: the shop in workspace.Shops whose Items list has a "Treat" entry
+puffPatch.shopPosition = function(shop)
+	local known = locations[shop.Name]
+	if typeof(known) == "Vector3" then
+		return known, true
 	end
-	if not x then
-		ui.Notify("Treat Shop", "Stand at the Treat Shop, then press\nSet Treat Shop Here")
+	local ok, pivot = pcall(function()
+		return shop:GetPivot().Position
+	end)
+	if ok and typeof(pivot) == "Vector3" then
+		return pivot, false
+	end
+	for _, part in ipairs(shop:GetDescendants()) do
+		if part:IsA("BasePart") then
+			return part.Position, false
+		end
+	end
+end
+
+puffPatch.findTreatShop = function()
+	local shops = workspace:FindFirstChild("Shops")
+	if not shops then
+		return nil
+	end
+	local preferred = shops:FindFirstChild("TreatShop")
+	if preferred then
+		local position, known = puffPatch.shopPosition(preferred)
+		if position then
+			return preferred.Name, position, known
+		end
+	end
+	local bestName, bestPosition, bestKnown, bestDistance
+	for _, shop in ipairs(shops:GetChildren()) do
+		local items = shop:FindFirstChild("Items")
+		if items then
+			for _, item in ipairs(items:GetChildren()) do
+				if string.find(string.lower(item.Name), "treat", 1, true) then
+					local position, known = puffPatch.shopPosition(shop)
+					if position then
+						local distance = distanceTo(position, true)
+						if not bestDistance or distance < bestDistance then
+							bestName, bestPosition, bestKnown, bestDistance = shop.Name, position, known, distance
+						end
+					end
+					break
+				end
+			end
+		end
+	end
+	return bestName, bestPosition, bestKnown
+end
+
+puffPatch.treatShopInfo = function()
+	local lines = {}
+	local shops = workspace:FindFirstChild("Shops")
+	if not shops then
+		return "workspace.Shops not found"
+	end
+	for _, shop in ipairs(shops:GetChildren()) do
+		local names = {}
+		local items = shop:FindFirstChild("Items")
+		if items then
+			for _, item in ipairs(items:GetChildren()) do
+				table.insert(names, item.Name)
+			end
+		end
+		table.insert(lines, shop.Name .. " = [" .. table.concat(names, ", ") .. "]")
+	end
+	return table.concat(lines, " | ")
+end
+
+puffPatch.goTreatShop = function()
+	local name, position, known = puffPatch.findTreatShop()
+	if not position then
+		if not puffPatch.treatShopWarned or os.clock() - puffPatch.treatShopWarned > 60 then
+			puffPatch.treatShopWarned = os.clock()
+			logger.warn("Treat Shop: not found. Shops:", puffPatch.treatShopInfo())
+		end
+		ui.Notify("Treat Shop", "Could not find a shop selling Treats\n(see the console)")
 		return false
 	end
-	local position = Vector3.new(tonumber(x), tonumber(y), tonumber(z))
-	goTo(position, "Treat Shop")
+	if puffPatch.treatShopLogged ~= name then
+		puffPatch.treatShopLogged = name
+		logger.log("Treat Shop: found", name)
+	end
+	goTo(position, name)
 	task.wait(0.5)
-	-- never buy from far away
-	return distanceTo(position, true) < 12
+	-- never buy from far away (exact spot known = strict, model centre = looser)
+	return distanceTo(position, true) < (known and 15 or 35)
 end
 
 puffPatch.buyTreats = function(amount)
@@ -56917,10 +56992,19 @@ puffPatch.levelUI = function(tab)
 	controls["Bond Bonus"] = folder.AddLabel("Bond From Treats: -")
 	controls["Honey Needed"] = folder.AddLabel("Honey Needed: 0?")
 	folder.AddButton("Refresh Honey", puffPatch.levelRefresh, 110)
-	folder.AddButton("Set Treat Shop Here", function()
-		local position = getRootPart().Position
-		writefile("atlas-treatshop.txt", position.X .. "," .. position.Y .. "," .. position.Z)
-		ui.Notify("Treat Shop", "Position saved")
+	folder.AddButton("Test Buy 1 Treat", function()
+		task.spawn(function()
+			local before = gameApi:Cache().Eggs.Treat or 0
+			if localPlayer.CoreStats.Honey.Value < puffPatch.treatPrice(1) then
+				ui.Notify("Treat Shop", "Not enough honey for 1 treat")
+				return
+			end
+			local bought = puffPatch.buyTreats(1)
+			task.wait(0.5)
+			gameApi:CacheUpdate()
+			local after = gameApi:Cache().Eggs.Treat or 0
+			ui.Notify("Treat Shop", (bought and "Bought" or "Failed") .. ": treats " .. before .. " -> " .. after)
+		end)
 	end, 140)
 end
 
