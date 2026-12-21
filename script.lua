@@ -63039,7 +63039,7 @@ do
 							goTo(locations.Mountaintop, "Mountaintop")
 							task.wait(0.5)
 
-							-- [PATCH] mua hive slot nhu nguoi choi that: mo shop -> chuyen sang muc Hive Slot -> bam Buy -> thoat shop
+							-- [PATCH] mua hive slot nhu nguoi choi that: mo shop -> bam mui ten (trai truoc) toi muc Hive Slot -> bam Buy -> thoat shop
 							local function isShown(node, pg)
 								while node and node ~= pg do
 									if node:IsA("GuiObject") and not node.Visible then
@@ -63056,6 +63056,7 @@ do
 								return true
 							end
 
+							-- tim label dang hien (khong phan biet hoa thuong; pattern viet thuong)
 							local function findLabel(pattern)
 								local pg = localPlayer:FindFirstChildOfClass("PlayerGui")
 
@@ -63064,7 +63065,7 @@ do
 								end
 
 								for _, d in ipairs(pg:GetDescendants()) do
-									if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text ~= "" and string.match(d.Text, pattern) and isShown(d, pg) then
+									if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text ~= "" and string.match(string.lower(d.Text), pattern) and isShown(d, pg) then
 										return d
 									end
 								end
@@ -63112,11 +63113,37 @@ do
 								return false
 							end
 
+							-- du phong: click that vao giua object bang VirtualInputManager
+							local function clickAt(obj)
+								return pcall(function()
+									local vim = game:GetService("VirtualInputManager")
+									local inset = game:GetService("GuiService"):GetGuiInset()
+									local x = obj.AbsolutePosition.X + obj.AbsoluteSize.X / 2 + inset.X
+									local y = obj.AbsolutePosition.Y + obj.AbsoluteSize.Y / 2 + inset.Y
+									vim:SendMouseButtonEvent(x, y, 0, true, game, 1)
+									task.wait(0.05)
+									vim:SendMouseButtonEvent(x, y, 0, false, game, 1)
+								end)
+							end
+
+							local function pressObj(obj)
+								local b = obj:IsA("GuiButton") and obj or buttonOf(obj)
+
+								if b and fireButton(b) then
+									return true
+								end
+
+								return clickAt(obj)
+							end
+
 							local function pressGui(pattern)
 								local label = findLabel(pattern)
-								local b = label and buttonOf(label)
 
-								return b and fireButton(b) or false
+								if not label then
+									return false
+								end
+
+								return pressObj(label)
 							end
 
 							local function waitForGui(pattern, timeout)
@@ -63133,7 +63160,15 @@ do
 								return false
 							end
 
+							local function shopIsOpen()
+								return findLabel("^leave shop") ~= nil or findLabel("^buy for") ~= nil or findLabel("^equipped") ~= nil
+							end
+
 							local function openShop()
+								if shopIsOpen() then
+									return true
+								end
+
 								local root = getRootPart()
 								local bestPrompt, bestDistance = nil, nil
 
@@ -63163,60 +63198,75 @@ do
 
 									if bestPrompt and bestDistance < 40 then
 										pcall(fireproximityprompt, bestPrompt)
-										return waitForGui("^Buy for", 3) or waitForGui("^Leave Shop", 1)
+										task.wait(1)
+
+										if shopIsOpen() then
+											return true
+										end
 									end
 								end
 
-								if pressGui("^Open Shop") then
-									return waitForGui("^Buy for", 3) or waitForGui("^Leave Shop", 1)
+								if pressGui("^open shop") then
+									task.wait(1)
 								end
 
-								return false
+								return shopIsOpen()
 							end
 
 							local function onHiveSlotItem()
-								return findLabel("^Hive Slot") ~= nil or findLabel("size of your hive") ~= nil or findLabel("additional bee") ~= nil
+								return findLabel("^hive slot") ~= nil or findLabel("size of your hive") ~= nil or findLabel("additional bee") ~= nil
 							end
 
+							-- 2 mui ten trai/phai nam cung hang voi o trang thai (Buy for.../Equipped/Equip...)
 							local function shopArrows()
-								local buy = findLabel("^Buy for")
+								local anchor = nil
 
-								if not buy then
+								for _, pattern in ipairs({ "^buy for", "^equipped", "^unequip", "^equip", "^owned", "^purchased" }) do
+									anchor = findLabel(pattern)
+
+									if anchor then
+										break
+									end
+								end
+
+								local pg = localPlayer:FindFirstChildOfClass("PlayerGui")
+
+								if not anchor or not pg then
 									return nil
 								end
 
-								local node = buy
+								local ax = anchor.AbsolutePosition.X + anchor.AbsoluteSize.X / 2
+								local ay = anchor.AbsolutePosition.Y + anchor.AbsoluteSize.Y / 2
+								local left, leftX, right, rightX = nil, nil, nil, nil
 
-								for _ = 1, 4 do
-									node = node.Parent
+								for _, d in ipairs(pg:GetDescendants()) do
+									if d:IsA("GuiButton") and d ~= anchor and not anchor:IsDescendantOf(d) and not d:IsDescendantOf(anchor) and isShown(d, pg) then
+										local size = d.AbsoluteSize
 
-									if not node then
-										break
-									end
+										if size.X > 0 and size.X <= 140 and size.Y <= 140 then
+											local cx = d.AbsolutePosition.X + size.X / 2
+											local cy = d.AbsolutePosition.Y + size.Y / 2
 
-									local btns = {}
-
-									for _, d in ipairs(node:GetDescendants()) do
-										if d:IsA("GuiButton") and d.Visible and d ~= buy and not buy:IsDescendantOf(d) and not d:IsDescendantOf(buy) then
-											if d.AbsoluteSize.X <= 90 and d.AbsoluteSize.Y <= 90 then
-												table.insert(btns, d)
+											if math.abs(cy - ay) <= 60 then
+												if cx < ax and (not leftX or cx > leftX) then
+													left, leftX = d, cx
+												elseif cx > ax and (not rightX or cx < rightX) then
+													right, rightX = d, cx
+												end
 											end
 										end
 									end
+								end
 
-									if #btns >= 2 then
-										table.sort(btns, function(a, b)
-											return a.AbsolutePosition.X < b.AbsolutePosition.X
-										end)
-
-										return btns[1], btns[#btns]
-									end
+								if left and right then
+									return left, right
 								end
 
 								return nil
 							end
 
 							local function gotoHiveSlot()
+								-- bam mui ten TRAI truoc (nhu cach choi tay), khong thay thi thu mui ten phai
 								for direction = 1, 2 do
 									for _ = 1, 20 do
 										if onHiveSlotItem() then
@@ -63229,7 +63279,7 @@ do
 											return false
 										end
 
-										fireButton(direction == 1 and right or left)
+										pressObj(direction == 1 and left or right)
 										task.wait(0.4)
 									end
 								end
@@ -63240,12 +63290,12 @@ do
 							local slotsBefore = playerData.Totals.Purchases.HiveSlots or 0
 							local slotCallOk, slotResult = false, false
 
-							-- 1) mo shop (acc dang dung gan shop o Mountaintop) -> keo sang muc Hive Slot -> bam "Buy for ..."
+							-- 1) mo shop (acc dang dung gan shop o Mountaintop) -> toi muc Hive Slot -> bam "Buy for ..."
 							local shopOpened = openShop()
 							local atSlotItem = shopOpened and gotoHiveSlot()
 
 							if atSlotItem then
-								pressGui("^Buy for")
+								pressGui("^buy for")
 								task.wait(1)
 							end
 
@@ -63263,7 +63313,7 @@ do
 							logger.log("Hive slot: shop opened =", tostring(shopOpened), "| on Hive Slot item =", tostring(atSlotItem), "| slots", slotsBefore, "->", slotsAfter)
 
 							-- thoat shop de UI khong bi ket (thanh cong hay that bai deu thoat)
-							pressGui("^Leave Shop")
+							pressGui("^leave shop")
 
 							-- thanh cong neu so slot tang (hoac server tra ve true)
 							if slotsAfter > slotsBefore or (slotCallOk and slotResult) then
