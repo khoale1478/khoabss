@@ -2581,6 +2581,17 @@ do
 				H.Parent = box
 			end
 
+			folderApi.AddCustom = function(frame)
+				frame.Parent = box
+				frame:GetPropertyChangedSignal("Size"):Connect(function()
+					v79 = nil
+					folderApi.Toggle(v76)
+					if not v76 then
+						v79 = nil
+					end
+				end)
+			end
+
 			folderApi.AddLabel = function(n)
 				local L = uiParts.label:Clone()
 				L.Text = n
@@ -52611,7 +52622,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 
 					planterInfo.time = os.clock()
-					-- Dapper lên đầu để đặt planter trước
+					-- Dapper first so its planters are placed first
 					local ordered = {}
 					for _, e in ipairs(data) do
 						if e.NPC == "Dapper Bear" then
@@ -52868,7 +52879,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						end
 
 						planterInfo.time = os.clock()
-						-- Dapper lên đầu để đặt planter trước
+						-- Dapper first so its planters are placed first
 						local ordered = {}
 						for _, e in ipairs(data) do
 							if e.NPC == "Dapper Bear" then
@@ -54013,7 +54024,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 
 			logger.log(logPrefix, "Crafting x" .. count, recipe)
-			puffPatch.craftLabel("Blender: crafting " .. recipe .. " x" .. count .. (count < fullCount and (" (con thieu x" .. (fullCount - count) .. ")") or ""))
+			puffPatch.craftLabel("Blender: crafting " .. recipe .. " x" .. count .. (count < fullCount and (" (remaining x" .. (fullCount - count) .. ")") or ""))
 			goTo(workspace.Toys.Blender.Platform.Position, "Blender")
 			local BlenderCommand = gameApi:Event("BlenderCommand", "PlaceOrder", { Recipe = recipe, Count = count })
 
@@ -56547,17 +56558,130 @@ puffPatch.bqSave = function(q)
 end
 
 puffPatch.bqShow = function(q)
-	local label = controls and controls["BQ List"]
-	if not label then
+	local box = puffPatch.bqBox
+	if not box then
 		return
 	end
 	q = q or puffPatch.bqLoad()
-	local lines = { "Hàng chờ (" .. #q .. " món):" }
-	for i, e in ipairs(q) do
-		table.insert(lines, i .. ". " .. e.item .. "  " .. e.done .. "/" .. e.n .. (e.skip and " [SKIP]" or e.done >= e.n and " [xong]" or ""))
+	for _, child in ipairs(box:GetChildren()) do
+		child:Destroy()
 	end
-	label.Text = table.concat(lines, "\n")
-	label.Size = UDim2.new(1, 0, 0, 17 * #lines)
+
+	local white, gray, green = Color3.fromRGB(240, 240, 240), Color3.fromRGB(150, 150, 150), Color3.fromRGB(100, 200, 110)
+	local black, dark, red = Color3.fromRGB(0, 0, 0), Color3.fromRGB(38, 38, 38), Color3.fromRGB(160, 50, 40)
+
+	local function make(class, parent, pos, size, text, color, bg)
+		local o = Instance.new(class)
+		o.Position, o.Size = pos, size
+		o.BorderSizePixel = 0
+		o.BackgroundTransparency = bg and 0 or 1
+		if bg then
+			o.BackgroundColor3 = bg
+			Instance.new("UICorner", o).CornerRadius = UDim.new(0, 4)
+		end
+		if class ~= "Frame" then
+			o.Font = Enum.Font.GothamMedium
+			o.TextSize = 12
+			o.Text = text
+			o.TextColor3 = color or white
+		end
+		o.Parent = parent
+		return o
+	end
+
+	local function edit(i, action)
+		local list = puffPatch.bqLoad()
+		if list[i] then
+			action(list)
+			puffPatch.bqSave(list)
+		end
+	end
+
+	local function move(i, to)
+		edit(i, function(list)
+			to = math.clamp(to, 1, #list)
+			table.insert(list, to, table.remove(list, i))
+		end)
+	end
+
+	local nextText = "Next: -"
+	for _, e in ipairs(q) do
+		if not e.skip and e.done < e.n then
+			nextText = "Next: " .. e.item .. " (" .. e.done .. "/" .. e.n .. ")"
+			break
+		end
+	end
+	make("TextLabel", box, UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0, 20), nextText).TextXAlignment = Enum.TextXAlignment.Left
+	make("TextLabel", box, UDim2.new(0, 0, 0, 22), UDim2.new(1, -144, 0, 18), "QUEUE · drag ≡ or ▲▼", gray).TextXAlignment = Enum.TextXAlignment.Left
+	make("TextLabel", box, UDim2.new(1, -144, 0, 22), UDim2.new(0, 42, 0, 18), "QTY", gray)
+	make("TextLabel", box, UDim2.new(1, -100, 0, 22), UDim2.new(0, 34, 0, 18), "SKIP", gray)
+
+	for i, e in ipairs(q) do
+		local row = make("Frame", box, UDim2.new(0, 0, 0, 42 + (i - 1) * 26), UDim2.new(1, 0, 0, 23), nil, nil, dark)
+		local complete = e.done >= e.n
+		local handle = make("TextButton", row, UDim2.new(0, 2, 0, 0), UDim2.new(0, 18, 1, 0), "≡")
+		local name = make("TextLabel", row, UDim2.new(0, 23, 0, 0), UDim2.new(1, -168, 1, 0),
+			i .. ". " .. e.item .. (complete and " ✓" or "  " .. e.done .. "/" .. e.n),
+			complete and green or e.skip and gray or white)
+		name.TextXAlignment = Enum.TextXAlignment.Left
+		name.TextTruncate = Enum.TextTruncate.AtEnd
+
+		local qty = make("TextBox", row, UDim2.new(1, -143, 0, 2), UDim2.new(0, 40, 0, 19), tostring(e.n), white, black)
+		qty.ClearTextOnFocus = false
+		qty.FocusLost:Connect(function()
+			local v = tonumber(qty.Text)
+			if v and v >= 1 then
+				edit(i, function(list)
+					list[i].n = math.floor(v)
+				end)
+			else
+				qty.Text = tostring(e.n)
+			end
+		end)
+
+		local function button(offset, text, bg, onClick)
+			make("TextButton", row, UDim2.new(1, offset, 0, 2), UDim2.new(0, 21, 0, 19), text, white, bg).MouseButton1Click:Connect(onClick)
+		end
+		button(-94, e.skip and "✓" or "", black, function()
+			edit(i, function(list)
+				list[i].skip = not list[i].skip
+			end)
+		end)
+		button(-69, "▲", black, function()
+			move(i, i - 1)
+		end)
+		button(-46, "▼", black, function()
+			move(i, i + 1)
+		end)
+		button(-23, "X", red, function()
+			edit(i, function(list)
+				table.remove(list, i)
+			end)
+		end)
+
+		handle.InputBegan:Connect(function(input)
+			local kind = input.UserInputType
+			if kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch then
+				return
+			end
+			local startY, step = input.Position.Y, row.AbsoluteSize.Y * 26 / 23
+			row.BackgroundColor3 = Color3.fromRGB(70, 70, 70)
+			local ended
+			ended = UserInputService.InputEnded:Connect(function(release)
+				if release.UserInputType ~= kind then
+					return
+				end
+				ended:Disconnect()
+				row.BackgroundColor3 = dark
+				local shift = math.floor((release.Position.Y - startY) / step + 0.5)
+				if shift ~= 0 then
+					move(i, i + shift)
+				end
+			end)
+		end)
+	end
+
+	box.Size = UDim2.new(1, 0, 0, 42 + #q * 26)
 end
 
 puffPatch.bqRun = function()
@@ -56592,64 +56716,45 @@ puffPatch.bqRun = function()
 	useBlender(current.item, current.n - current.done, false, "Blender Queue:")
 	local order = gameApi:Cache().BlenderState
 	if order and order.Recipe == current.item then
-		current.done += order.Count
-		puffPatch.bqSave(q)
+		local fresh = puffPatch.bqLoad()
+		for _, e in ipairs(fresh) do
+			if e.id == current.id and e.item == current.item then
+				e.done += order.Count
+				break
+			end
+		end
+		puffPatch.bqSave(fresh)
 	end
 end
 
 puffPatch.bqUI = function(tab)
 	local folder = tab.AddFolder("Auto Blender", true)
-	local amount, index = 1, 1
-	folder.AddSwitch("Auto Blender Queue", nil, "toys", "bq")
-	folder.AddSwitch("Loop Queue", nil, "toys", "bqloop")
-	folder.AddDropdown("Món", { "RedExtract", "BlueExtract", "Enzymes", "Oil", "Glue", "TropicalDrink", "Gumdrops", "MoonCharm", "Glitter", "StarJelly" }, nil, nil, "toys", "bqitem")
-	folder.AddTextBox("Số lượng (mặc định 1)", function(v)
+	local amount = 1
+	folder.AddSwitch("Auto Blender Queue", nil, "toys", "bq", { Tooltip = "Crafts the queued items\nfrom top to bottom" })
+	folder.AddSwitch("Loop Queue", nil, "toys", "bqloop", { Tooltip = "Restarts the queue after\nevery item is finished" })
+	folder.AddDropdown("Item", { "RedExtract", "BlueExtract", "Enzymes", "Oil", "Glue", "TropicalDrink", "Gumdrops", "MoonCharm", "Glitter", "StarJelly" }, nil, nil, "toys", "bqitem")
+	folder.AddTextBox("Amount (default 1)", function(v)
 		amount = math.max(math.floor(tonumber(v) or 1), 1)
 	end)
-	folder.AddButton("+ Thêm vào hàng chờ", function()
+	folder.AddButton("+ Add to queue", function()
 		local q = puffPatch.bqLoad()
-		table.insert(q, { item = cfg.toys.bqitem, n = amount, done = 0, skip = false })
+		table.insert(q, { id = HttpService:GenerateGUID(false), item = cfg.toys.bqitem, n = amount, done = 0, skip = false })
 		puffPatch.bqSave(q)
 	end)
-	controls["BQ List"] = folder.AddLabel("Hàng chờ:")
-	folder.AddTextBox("Chọn món số (để sửa)", function(v)
-		index = math.floor(tonumber(v) or 1)
-	end)
-	local function edit(text, action)
-		folder.AddButton(text, function()
-			local q = puffPatch.bqLoad()
-			if q[index] then
-				action(q)
-				puffPatch.bqSave(q)
-			end
-		end)
-	end
-	edit("▲ Lên", function(q)
-		if index > 1 then
-			q[index], q[index - 1] = q[index - 1], q[index]
-			index -= 1
-		end
-	end)
-	edit("▼ Xuống", function(q)
-		if index < #q then
-			q[index], q[index + 1] = q[index + 1], q[index]
-			index += 1
-		end
-	end)
-	edit("Bật/tắt Skip", function(q)
-		q[index].skip = not q[index].skip
-	end)
-	edit("Xoá món đang chọn", function(q)
-		table.remove(q, index)
-	end)
-	folder.AddButton("Reset tiến độ", function()
+
+	local box = Instance.new("Frame")
+	box.BackgroundTransparency = 1
+	puffPatch.bqBox = box
+	folder.AddCustom(box)
+
+	folder.AddButton("Reset progress", function()
 		local q = puffPatch.bqLoad()
 		for _, e in ipairs(q) do
 			e.done = 0
 		end
 		puffPatch.bqSave(q)
 	end)
-	folder.AddButton("Xoá món đã xong", function()
+	folder.AddButton("Clear finished", function()
 		local q = puffPatch.bqLoad()
 		for i = #q, 1, -1 do
 			if q[i].done >= q[i].n then
@@ -56658,7 +56763,7 @@ puffPatch.bqUI = function(tab)
 		end
 		puffPatch.bqSave(q)
 	end)
-	folder.AddButton("Xoá hết hàng chờ", function()
+	folder.AddButton("Clear all", function()
 		puffPatch.bqSave({})
 	end)
 	puffPatch.bqShow()
