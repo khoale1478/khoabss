@@ -1640,7 +1640,7 @@ do
 		end
 	end))
 
-	local title = "Khoa 1% + Claude 99%"
+	local title = "Khoa 1% + Claude 99% v2"
 	local uicolor = _G.uicolor and _G.uicolor or Color3.fromRGB(41, 74, 122)
 	local isDesktop = ScreenGui.AbsoluteSize.X >= 850 and ScreenGui.AbsoluteSize.Y >= 500
 
@@ -65002,6 +65002,17 @@ if not state.config then
 	end
 end
 
+-- auto save the loaded config
+do
+	_G.khoaGen = (_G.khoaGen or 0) + 1
+	local gen = _G.khoaGen
+	task.spawn(function()
+		while task.wait(5) and _G.khoaGen == gen do
+			pcall(saveConfig)
+		end
+	end)
+end
+
 if isfile("atlascache-" .. localPlayer.Name .. ".json") then
 	local ok, result = pcall(HttpService.JSONDecode, HttpService, readfile("atlascache-" .. localPlayer.Name .. ".json"))
 
@@ -67974,6 +67985,9 @@ more accurate dodging]],
 							configDropdown.Remove(config2)
 							configDropdown.SetValue(state.config)
 							delfile("atlas/" .. config2 .. ".json")
+							if isfile("atlas-saved-" .. config2 .. ".txt") then
+								delfile("atlas-saved-" .. config2 .. ".txt")
+							end
 							ui.Notify("Config", "Deleted config " .. config2)
 						end
 					else
@@ -67981,27 +67995,30 @@ more accurate dodging]],
 					end
 				end, 96)
 
-				Settings.AddButton("Load Config", function()
+								local function loadSelected()
 					if not isfile("atlas/" .. config2 .. ".json") then
 						ui.Notify("Config", "Config not found")
-					else
-						writefile("atlas-" .. localPlayer.Name .. ".json", config2 .. ".json")
-						task.wait(0.1)
-						local loader = 'loadstring(game:HttpGet("https://raw.githubusercontent.com/khoale1478/khoabss/main/script.lua"))()'
-						local queue = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
-						if queue then
-							-- rejoin this same server and run the script again
-							queue(loader)
-							ui.Notify("Config", "Rejoining to load " .. config2)
-							_G.khoaRejoin = true
-							TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, localPlayer)
-						else
-							ui.Notify("Config", "Your executor cannot auto run after rejoin, reloading here")
-							loadstring(loader)()
-						end
+						return
 					end
-				end, 86)
+					saveConfig() -- keep the changes of the config you are leaving
+					writefile("atlas-" .. localPlayer.Name .. ".json", config2 .. ".json")
+					_G.khoaGen = (_G.khoaGen or 0) + 1 -- stop the old auto save
+					task.wait(0.1)
+					-- same instant reload as the original, and show the error if it fails
+					_G.loading = nil
+					task.spawn(function()
+						local fn, err = loadstring(game:HttpGet("https://raw.githubusercontent.com/khoale1478/khoabss/main/script.lua"))
+						if fn then
+							fn()
+						else
+							warn("Reload failed: " .. tostring(err))
+							ui.Notify("Config", "Reload failed, check F9")
+						end
+					end)
+				end
 
+				Settings.AddButton("Load Config", loadSelected, 86)
+				
 				Settings.AddHorizontalAlignment(10)
 
 				Settings.AddDropdown("Create Config", { "Default", "Blue", "Red" }, nil, function(presetType)
