@@ -63039,84 +63039,228 @@ do
 							goTo(locations.Mountaintop, "Mountaintop")
 							task.wait(0.5)
 
-							-- [PATCH] bam nut trong shop UI (vd "Buy for 46.1B Honey", "Leave Shop") bang cach fire signal cua nut
-							local function pressGui(pattern)
+							-- [PATCH] mua hive slot nhu nguoi choi that: mo shop -> chuyen sang muc Hive Slot -> bam Buy -> thoat shop
+							local function isShown(node, pg)
+								while node and node ~= pg do
+									if node:IsA("GuiObject") and not node.Visible then
+										return false
+									end
+
+									if node:IsA("ScreenGui") and not node.Enabled then
+										return false
+									end
+
+									node = node.Parent
+								end
+
+								return true
+							end
+
+							local function findLabel(pattern)
 								local pg = localPlayer:FindFirstChildOfClass("PlayerGui")
 
 								if not pg then
-									return false
+									return nil
 								end
 
 								for _, d in ipairs(pg:GetDescendants()) do
-									if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Visible and string.match(d.Text, pattern) then
-										local shown = true
-										local b = nil
-										local node = d
-
-										while node and node ~= pg do
-											if node:IsA("GuiObject") and not node.Visible then
-												shown = false
-											end
-
-											if node:IsA("ScreenGui") and not node.Enabled then
-												shown = false
-											end
-
-											if not b and node:IsA("GuiButton") then
-												b = node
-											end
-
-											node = node.Parent
-										end
-
-										if shown and b then
-											for _, signalName in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down" }) do
-												local signal = b[signalName]
-
-												if getconnections then
-													local conns = getconnections(signal)
-
-													if #conns > 0 then
-														for _, conn in ipairs(conns) do
-															pcall(function()
-																conn:Fire()
-															end)
-														end
-
-														return true
-													end
-												elseif firesignal and signalName == "MouseButton1Click" then
-													local ok = pcall(firesignal, signal)
-
-													if ok then
-														return true
-													end
-												end
-											end
-										end
+									if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text ~= "" and string.match(d.Text, pattern) and isShown(d, pg) then
+										return d
+									end
 								end
+
+								return nil
+							end
+
+							local function buttonOf(label)
+								local node = label
+
+								while node and not node:IsA("GuiButton") do
+									if node:IsA("LayerCollector") then
+										return nil
+									end
+
+									node = node.Parent
+								end
+
+								return node
+							end
+
+							local function fireButton(b)
+								for _, signalName in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down" }) do
+									local signal = b[signalName]
+
+									if getconnections then
+										local conns = getconnections(signal)
+
+										if #conns > 0 then
+											for _, conn in ipairs(conns) do
+												pcall(function()
+													conn:Fire()
+												end)
+											end
+
+											return true
+										end
+									elseif firesignal and signalName == "MouseButton1Click" then
+										if pcall(firesignal, signal) then
+											return true
+										end
+									end
 								end
 
 								return false
 							end
 
+							local function pressGui(pattern)
+								local label = findLabel(pattern)
+								local b = label and buttonOf(label)
+
+								return b and fireButton(b) or false
+							end
+
+							local function waitForGui(pattern, timeout)
+								local start = os.clock()
+
+								while os.clock() - start < timeout do
+									if findLabel(pattern) then
+										return true
+									end
+
+									task.wait(0.2)
+								end
+
+								return false
+							end
+
+							local function openShop()
+								local root = getRootPart()
+								local bestPrompt, bestDistance = nil, nil
+
+								if fireproximityprompt then
+									for _, d in ipairs(workspace:GetDescendants()) do
+										if d:IsA("ProximityPrompt") and d.Enabled and string.find(string.lower(d.ActionText), "shop") then
+											local parent = d.Parent
+											local pos = nil
+
+											if parent and parent:IsA("BasePart") then
+												pos = parent.Position
+											elseif parent and parent:IsA("Attachment") then
+												pos = parent.WorldPosition
+											elseif parent and parent:IsA("Model") then
+												pos = parent:GetPivot().Position
+											end
+
+											if pos then
+												local distance = (pos - root.Position).Magnitude
+
+												if not bestDistance or distance < bestDistance then
+													bestPrompt, bestDistance = d, distance
+												end
+											end
+										end
+									end
+
+									if bestPrompt and bestDistance < 40 then
+										pcall(fireproximityprompt, bestPrompt)
+										return waitForGui("^Buy for", 3) or waitForGui("^Leave Shop", 1)
+									end
+								end
+
+								if pressGui("^Open Shop") then
+									return waitForGui("^Buy for", 3) or waitForGui("^Leave Shop", 1)
+								end
+
+								return false
+							end
+
+							local function onHiveSlotItem()
+								return findLabel("^Hive Slot") ~= nil or findLabel("size of your hive") ~= nil or findLabel("additional bee") ~= nil
+							end
+
+							local function shopArrows()
+								local buy = findLabel("^Buy for")
+
+								if not buy then
+									return nil
+								end
+
+								local node = buy
+
+								for _ = 1, 4 do
+									node = node.Parent
+
+									if not node then
+										break
+									end
+
+									local btns = {}
+
+									for _, d in ipairs(node:GetDescendants()) do
+										if d:IsA("GuiButton") and d.Visible and d ~= buy and not buy:IsDescendantOf(d) and not d:IsDescendantOf(buy) then
+											if d.AbsoluteSize.X <= 90 and d.AbsoluteSize.Y <= 90 then
+												table.insert(btns, d)
+											end
+										end
+									end
+
+									if #btns >= 2 then
+										table.sort(btns, function(a, b)
+											return a.AbsolutePosition.X < b.AbsolutePosition.X
+										end)
+
+										return btns[1], btns[#btns]
+									end
+								end
+
+								return nil
+							end
+
+							local function gotoHiveSlot()
+								for direction = 1, 2 do
+									for _ = 1, 20 do
+										if onHiveSlotItem() then
+											return true
+										end
+
+										local left, right = shopArrows()
+
+										if not left then
+											return false
+										end
+
+										fireButton(direction == 1 and right or left)
+										task.wait(0.4)
+									end
+								end
+
+								return onHiveSlotItem()
+							end
+
 							local slotsBefore = playerData.Totals.Purchases.HiveSlots or 0
-							local slotCallOk, slotResult = pcall(gameApi.Event, gameApi, "ItemPackageEvent", "Purchase", slotPackage)
-							task.wait(0.5)
+							local slotCallOk, slotResult = false, false
+
+							-- 1) mo shop (acc dang dung gan shop o Mountaintop) -> keo sang muc Hive Slot -> bam "Buy for ..."
+							local shopOpened = openShop()
+							local atSlotItem = shopOpened and gotoHiveSlot()
+
+							if atSlotItem then
+								pressGui("^Buy for")
+								task.wait(1)
+							end
+
 							gameApi:CacheUpdate()
 							local slotsAfter = gameApi:Cache().Totals.Purchases.HiveSlots or 0
 
-							-- [PATCH] server tra ve false -> bam nut "Buy for ..." trong shop UI nhu nguoi choi that
-							if not (slotsAfter > slotsBefore or (slotCallOk and slotResult)) then
-								if pressGui("^Buy for") then
-									task.wait(1)
-									gameApi:CacheUpdate()
-									slotsAfter = gameApi:Cache().Totals.Purchases.HiveSlots or 0
-									logger.log("Hive slot: pressed Buy button", slotsAfter > slotsBefore and "(ok)" or "(no change)")
-								else
-									logger.warn("Hive slot: Buy button not found in shop UI")
-								end
+							-- 2) neu chua tang slot: goi API khi shop dang mo dung muc Hive Slot
+							if not (slotsAfter > slotsBefore) then
+								slotCallOk, slotResult = pcall(gameApi.Event, gameApi, "ItemPackageEvent", "Purchase", slotPackage)
+								task.wait(0.5)
+								gameApi:CacheUpdate()
+								slotsAfter = gameApi:Cache().Totals.Purchases.HiveSlots or 0
 							end
+
+							logger.log("Hive slot: shop opened =", tostring(shopOpened), "| on Hive Slot item =", tostring(atSlotItem), "| slots", slotsBefore, "->", slotsAfter)
 
 							-- thoat shop de UI khong bi ket (thanh cong hay that bai deu thoat)
 							pressGui("^Leave Shop")
