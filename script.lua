@@ -676,6 +676,10 @@ local cfg = {
 		saveslot = true,
 		gather = true,
 		progblender = true,
+		bq = false,
+		bqloop = true,
+		bqitem = "RedExtract",
+		bqdata = "[]",
 		route = false,
 		hiddenstickers = false,
 		meteor = false,
@@ -52572,6 +52576,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 												if type(description) == "string" then
 													entry.Description = description
 													entry.Title = quest.Name
+													entry.NPC = npc
 
 													if entry.Type == "Planter Tokens" then
 														local match2 = findMatch(availableFields, entry.Description, true)
@@ -52606,7 +52611,19 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 
 					planterInfo.time = os.clock()
-					planterInfo.data = data
+					-- Dapper lên đầu để đặt planter trước
+					local ordered = {}
+					for _, e in ipairs(data) do
+						if e.NPC == "Dapper Bear" then
+							table.insert(ordered, e)
+						end
+					end
+					for _, e in ipairs(data) do
+						if e.NPC ~= "Dapper Bear" then
+							table.insert(ordered, e)
+						end
+					end
+					planterInfo.data = ordered
 				end
 
 				local data = planterInfo.data
@@ -52816,6 +52833,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 													if type(description) == "string" then
 														entry.Description = description
 														entry.Title = quest.Name
+														entry.NPC = npc
 
 														if entry.Type == "Planter Tokens" then
 															local match2 = findMatch(availableFields, entry.Description, true)
@@ -52850,7 +52868,19 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						end
 
 						planterInfo.time = os.clock()
-						planterInfo.data = data
+						-- Dapper lên đầu để đặt planter trước
+						local ordered = {}
+						for _, e in ipairs(data) do
+							if e.NPC == "Dapper Bear" then
+								table.insert(ordered, e)
+							end
+						end
+						for _, e in ipairs(data) do
+							if e.NPC ~= "Dapper Bear" then
+								table.insert(ordered, e)
+							end
+						end
+						planterInfo.data = ordered
 					end
 
 					for _, questEntry in ipairs(planterInfo.data) do
@@ -56504,6 +56534,136 @@ puffPatch.gatherFields = {
 	["Coconut"] = "Coconut Field",
 }
 
+-- [Auto Blender Queue]
+puffPatch.bqLoad = function()
+	local ok, q = pcall(HttpService.JSONDecode, HttpService, cfg.toys.bqdata)
+	return ok and type(q) == "table" and q or {}
+end
+
+puffPatch.bqSave = function(q)
+	cfg.toys.bqdata = HttpService:JSONEncode(q)
+	saveConfig()
+	puffPatch.bqShow(q)
+end
+
+puffPatch.bqShow = function(q)
+	local label = controls and controls["BQ List"]
+	if not label then
+		return
+	end
+	q = q or puffPatch.bqLoad()
+	local lines = { "Hàng chờ (" .. #q .. " món):" }
+	for i, e in ipairs(q) do
+		table.insert(lines, i .. ". " .. e.item .. "  " .. e.done .. "/" .. e.n .. (e.skip and " [SKIP]" or e.done >= e.n and " [xong]" or ""))
+	end
+	label.Text = table.concat(lines, "\n")
+	label.Size = UDim2.new(1, 0, 0, 17 * #lines)
+end
+
+puffPatch.bqRun = function()
+	local timer = getTimer("Blender")
+	if timer and os.time() < timer then
+		return
+	end
+	if gameApi:Cache().BlenderState then
+		useBlender(nil, nil, nil, nil, true)
+		return
+	end
+	local q = puffPatch.bqLoad()
+	local current, finished = nil, false
+	for _, e in ipairs(q) do
+		if not e.skip then
+			if e.done < e.n then
+				current = e
+				break
+			end
+			finished = true
+		end
+	end
+	if not current then
+		if finished and cfg.toys.bqloop then
+			for _, e in ipairs(q) do
+				e.done = 0
+			end
+			puffPatch.bqSave(q)
+		end
+		return
+	end
+	useBlender(current.item, current.n - current.done, false, "Blender Queue:")
+	local order = gameApi:Cache().BlenderState
+	if order and order.Recipe == current.item then
+		current.done += order.Count
+		puffPatch.bqSave(q)
+	end
+end
+
+puffPatch.bqUI = function(tab)
+	local folder = tab.AddFolder("Auto Blender", true)
+	local amount, index = 1, 1
+	folder.AddSwitch("Auto Blender Queue", nil, "toys", "bq")
+	folder.AddSwitch("Loop Queue", nil, "toys", "bqloop")
+	folder.AddDropdown("Món", { "RedExtract", "BlueExtract", "Enzymes", "Oil", "Glue", "TropicalDrink", "Gumdrops", "MoonCharm", "Glitter", "StarJelly" }, nil, nil, "toys", "bqitem")
+	folder.AddTextBox("Số lượng (mặc định 1)", function(v)
+		amount = math.max(math.floor(tonumber(v) or 1), 1)
+	end)
+	folder.AddButton("+ Thêm vào hàng chờ", function()
+		local q = puffPatch.bqLoad()
+		table.insert(q, { item = cfg.toys.bqitem, n = amount, done = 0, skip = false })
+		puffPatch.bqSave(q)
+	end)
+	controls["BQ List"] = folder.AddLabel("Hàng chờ:")
+	folder.AddTextBox("Chọn món số (để sửa)", function(v)
+		index = math.floor(tonumber(v) or 1)
+	end)
+	local function edit(text, action)
+		folder.AddButton(text, function()
+			local q = puffPatch.bqLoad()
+			if q[index] then
+				action(q)
+				puffPatch.bqSave(q)
+			end
+		end)
+	end
+	edit("▲ Lên", function(q)
+		if index > 1 then
+			q[index], q[index - 1] = q[index - 1], q[index]
+			index -= 1
+		end
+	end)
+	edit("▼ Xuống", function(q)
+		if index < #q then
+			q[index], q[index + 1] = q[index + 1], q[index]
+			index += 1
+		end
+	end)
+	edit("Bật/tắt Skip", function(q)
+		q[index].skip = not q[index].skip
+	end)
+	edit("Xoá món đang chọn", function(q)
+		table.remove(q, index)
+	end)
+	folder.AddButton("Reset tiến độ", function()
+		local q = puffPatch.bqLoad()
+		for _, e in ipairs(q) do
+			e.done = 0
+		end
+		puffPatch.bqSave(q)
+	end)
+	folder.AddButton("Xoá món đã xong", function()
+		local q = puffPatch.bqLoad()
+		for i = #q, 1, -1 do
+			if q[i].done >= q[i].n then
+				table.remove(q, i)
+			end
+		end
+		puffPatch.bqSave(q)
+	end)
+	folder.AddButton("Xoá hết hàng chờ", function()
+		puffPatch.bqSave({})
+	end)
+	puffPatch.bqShow()
+end
+
 puffPatch.craftLabel = function(text)
 	local label = controls and controls["Next Craft"]
 	if label then
@@ -59622,6 +59782,7 @@ do
 													v140.Theme = v136.Theme
 													v140.Description = description
 													v140.Title = v136.Name
+													v140.NPC = npc
 
 													if not (v140.Type ~= "Farm" or not autoquest.ants or not (not not (state.bees >= 15) and v139.Zone == "Ant Field")) then
 														v140.Type = "Ant"
@@ -59688,6 +59849,10 @@ do
 					local tool_ = nil
 
 					table.sort(data2, function(v134, v135)
+						local d1, d2 = v134.NPC == "Dapper Bear", v135.NPC == "Dapper Bear"
+						if d1 ~= d2 then
+							return d1
+						end
 						return v134.Type == "Ant" and v135.Type == "Rage"
 					end)
 
@@ -60877,6 +61042,10 @@ do
 				end
 
 				table.sort(data, function(v134, v135)
+					local d1, d2 = v134.NPC == "Dapper Bear", v135.NPC == "Dapper Bear"
+					if d1 ~= d2 then
+						return d1
+					end
 					if questData.Current then
 						if not (v134.Title ~= questData.Current.Title or v134.Description ~= questData.Current.Description) then
 							return true
@@ -63968,6 +64137,10 @@ do
 			puffPatch.run()
 		end
 
+		if cfg.toys.bq then
+			puffPatch.bqRun()
+		end
+
 		local autofarm = cfg.autofarm
 		local toys = cfg.toys
 
@@ -66615,6 +66788,8 @@ which bees and get all 3 targets if
 			Progression.AddButton("Remove From Route", function()
 				editRoute(cfg.toys.routeitem, true)
 			end, 120)
+
+			puffPatch.bqUI(toys)
 
 			local dapperShopFolder = toys.AddFolder("Dapper Bear Shop", true)
 			controls["Auto Beequips"] = dapperShopFolder.AddSwitch("Auto Buy Beequips", nil, "misc", "bqbuy")
