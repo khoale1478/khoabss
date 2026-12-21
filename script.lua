@@ -1645,7 +1645,7 @@ do
 		end
 	end))
 
-	local title = "Khoa 1% + Claude 99% v7"
+	local title = "Khoa 1% + Claude 99%"
 	local uicolor = _G.uicolor and _G.uicolor or Color3.fromRGB(41, 74, 122)
 	local isDesktop = ScreenGui.AbsoluteSize.X >= 850 and ScreenGui.AbsoluteSize.Y >= 500
 
