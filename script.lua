@@ -676,6 +676,10 @@ local cfg = {
 		saveslot = true,
 		gather = true,
 		progblender = true,
+		bq = false,
+		bqloop = true,
+		bqitem = "RedExtract",
+		bqdata = "[]",
 		route = false,
 		hiddenstickers = false,
 		meteor = false,
@@ -2575,6 +2579,17 @@ do
 				end
 
 				H.Parent = box
+			end
+
+			folderApi.AddCustom = function(frame)
+				frame.Parent = box
+				frame:GetPropertyChangedSignal("Size"):Connect(function()
+					v79 = nil
+					folderApi.Toggle(v76)
+					if not v76 then
+						v79 = nil
+					end
+				end)
 			end
 
 			folderApi.AddLabel = function(n)
@@ -5605,7 +5620,18 @@ do
 		end
 	end
 
+	_G.khoaRejoin, _G.khoaLeaveAt = false, nil
+	connections:Add("leaving", localPlayer.OnTeleport:Connect(function()
+		if not _G.khoaRejoin then
+			_G.khoaLeaveAt = os.clock()
+		end
+	end))
+	
 	connections:Add("disconnect", getService("GuiService").ErrorMessageChanged:Connect(function(kickMessage)
+		-- you are teleporting somewhere else (e.g. Retro): do not rejoin BSS
+		if os.clock() - (_G.khoaLeaveAt or -999) < 60 then
+			return
+		end
 		if not state.disconnect then
 			if not (not cfg.webhook.enabled or cfg.webhook.url == "") then
 				threadCount += 1
@@ -5677,13 +5703,18 @@ do
 		if cfg.misc.autorejoin2 then
 			task.wait(3)
 			TeleportService:TeleportCancel()
+			_G.khoaRejoin = true
 			TeleportService:Teleport(game.PlaceId, localPlayer)
 		end
 	end))
 
 	connections:Add("reconnect", TeleportService.TeleportInitFailed:Connect(function()
+		if os.clock() - (_G.khoaLeaveAt or -999) < 60 then
+			return
+		end
 		task.wait(3)
 		TeleportService:TeleportCancel()
+		_G.khoaRejoin = true
 		TeleportService:Teleport(game.PlaceId, localPlayer)
 	end))
 
@@ -52572,6 +52603,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 												if type(description) == "string" then
 													entry.Description = description
 													entry.Title = quest.Name
+													entry.NPC = npc
 
 													if entry.Type == "Planter Tokens" then
 														local match2 = findMatch(availableFields, entry.Description, true)
@@ -52606,7 +52638,19 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 
 					planterInfo.time = os.clock()
-					planterInfo.data = data
+					-- Dapper first so its planters are placed first
+					local ordered = {}
+					for _, e in ipairs(data) do
+						if e.NPC == "Dapper Bear" then
+							table.insert(ordered, e)
+						end
+					end
+					for _, e in ipairs(data) do
+						if e.NPC ~= "Dapper Bear" then
+							table.insert(ordered, e)
+						end
+					end
+					planterInfo.data = ordered
 				end
 
 				local data = planterInfo.data
@@ -52816,6 +52860,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 													if type(description) == "string" then
 														entry.Description = description
 														entry.Title = quest.Name
+														entry.NPC = npc
 
 														if entry.Type == "Planter Tokens" then
 															local match2 = findMatch(availableFields, entry.Description, true)
@@ -52850,7 +52895,19 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						end
 
 						planterInfo.time = os.clock()
-						planterInfo.data = data
+						-- Dapper first so its planters are placed first
+						local ordered = {}
+						for _, e in ipairs(data) do
+							if e.NPC == "Dapper Bear" then
+								table.insert(ordered, e)
+							end
+						end
+						for _, e in ipairs(data) do
+							if e.NPC ~= "Dapper Bear" then
+								table.insert(ordered, e)
+							end
+						end
+						planterInfo.data = ordered
 					end
 
 					for _, questEntry in ipairs(planterInfo.data) do
@@ -53983,7 +54040,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 
 			logger.log(logPrefix, "Crafting x" .. count, recipe)
-			puffPatch.craftLabel("Blender: crafting " .. recipe .. " x" .. count .. (count < fullCount and (" (con thieu x" .. (fullCount - count) .. ")") or ""))
+			puffPatch.craftLabel("Blender: crafting " .. recipe .. " x" .. count .. (count < fullCount and (" (remaining x" .. (fullCount - count) .. ")") or ""))
 			goTo(workspace.Toys.Blender.Platform.Position, "Blender")
 			local BlenderCommand = gameApi:Event("BlenderCommand", "PlaceOrder", { Recipe = recipe, Count = count })
 
@@ -56503,6 +56560,230 @@ puffPatch.gatherFields = {
 	["Blueberry"] = "Blue Flower Field",
 	["Coconut"] = "Coconut Field",
 }
+
+-- [Auto Blender Queue]
+puffPatch.bqLoad = function()
+	local ok, q = pcall(HttpService.JSONDecode, HttpService, cfg.toys.bqdata)
+	return ok and type(q) == "table" and q or {}
+end
+
+puffPatch.bqSave = function(q)
+	cfg.toys.bqdata = HttpService:JSONEncode(q)
+	saveConfig()
+	puffPatch.bqShow(q)
+end
+
+puffPatch.bqShow = function(q)
+	local box = puffPatch.bqBox
+	if not box then
+		return
+	end
+	q = q or puffPatch.bqLoad()
+	for _, child in ipairs(box:GetChildren()) do
+		child:Destroy()
+	end
+
+	local white, gray, green = Color3.fromRGB(240, 240, 240), Color3.fromRGB(150, 150, 150), Color3.fromRGB(100, 200, 110)
+	local black, dark, red = Color3.fromRGB(0, 0, 0), Color3.fromRGB(38, 38, 38), Color3.fromRGB(160, 50, 40)
+
+	local function make(class, parent, pos, size, text, color, bg)
+		local o = Instance.new(class)
+		o.Position, o.Size = pos, size
+		o.BorderSizePixel = 0
+		o.BackgroundTransparency = bg and 0 or 1
+		if bg then
+			o.BackgroundColor3 = bg
+			Instance.new("UICorner", o).CornerRadius = UDim.new(0, 4)
+		end
+		if class ~= "Frame" then
+			o.Font = Enum.Font.GothamMedium
+			o.TextSize = 12
+			o.Text = text
+			o.TextColor3 = color or white
+		end
+		o.Parent = parent
+		return o
+	end
+
+	local function edit(i, action)
+		local list = puffPatch.bqLoad()
+		if list[i] then
+			action(list)
+			puffPatch.bqSave(list)
+		end
+	end
+
+	local function move(i, to)
+		edit(i, function(list)
+			to = math.clamp(to, 1, #list)
+			table.insert(list, to, table.remove(list, i))
+		end)
+	end
+
+	local nextText = "Next: -"
+	for _, e in ipairs(q) do
+		if not e.skip and e.done < e.n then
+			nextText = "Next: " .. e.item .. " (" .. e.done .. "/" .. e.n .. ")"
+			break
+		end
+	end
+	make("TextLabel", box, UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0, 20), nextText).TextXAlignment = Enum.TextXAlignment.Left
+	make("TextLabel", box, UDim2.new(0, 0, 0, 22), UDim2.new(1, -144, 0, 18), "QUEUE · drag ≡ or ▲▼", gray).TextXAlignment = Enum.TextXAlignment.Left
+	make("TextLabel", box, UDim2.new(1, -144, 0, 22), UDim2.new(0, 42, 0, 18), "QTY", gray)
+	make("TextLabel", box, UDim2.new(1, -100, 0, 22), UDim2.new(0, 34, 0, 18), "SKIP", gray)
+
+	for i, e in ipairs(q) do
+		local row = make("Frame", box, UDim2.new(0, 0, 0, 42 + (i - 1) * 26), UDim2.new(1, 0, 0, 23), nil, nil, dark)
+		local complete = e.done >= e.n
+		local handle = make("TextButton", row, UDim2.new(0, 2, 0, 0), UDim2.new(0, 18, 1, 0), "≡")
+		local name = make("TextLabel", row, UDim2.new(0, 23, 0, 0), UDim2.new(1, -168, 1, 0),
+			i .. ". " .. e.item .. (complete and " ✓" or "  " .. e.done .. "/" .. e.n),
+			complete and green or e.skip and gray or white)
+		name.TextXAlignment = Enum.TextXAlignment.Left
+		name.TextTruncate = Enum.TextTruncate.AtEnd
+
+		local qty = make("TextBox", row, UDim2.new(1, -143, 0, 2), UDim2.new(0, 40, 0, 19), tostring(e.n), white, black)
+		qty.ClearTextOnFocus = false
+		qty.FocusLost:Connect(function()
+			local v = tonumber(qty.Text)
+			if v and v >= 1 then
+				edit(i, function(list)
+					list[i].n = math.floor(v)
+				end)
+			else
+				qty.Text = tostring(e.n)
+			end
+		end)
+
+		local function button(offset, text, bg, onClick)
+			make("TextButton", row, UDim2.new(1, offset, 0, 2), UDim2.new(0, 21, 0, 19), text, white, bg).MouseButton1Click:Connect(onClick)
+		end
+		button(-94, e.skip and "✓" or "", black, function()
+			edit(i, function(list)
+				list[i].skip = not list[i].skip
+			end)
+		end)
+		button(-69, "▲", black, function()
+			move(i, i - 1)
+		end)
+		button(-46, "▼", black, function()
+			move(i, i + 1)
+		end)
+		button(-23, "X", red, function()
+			edit(i, function(list)
+				table.remove(list, i)
+			end)
+		end)
+
+		handle.InputBegan:Connect(function(input)
+			local kind = input.UserInputType
+			if kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch then
+				return
+			end
+			local startY, step = input.Position.Y, row.AbsoluteSize.Y * 26 / 23
+			row.BackgroundColor3 = Color3.fromRGB(70, 70, 70)
+			local ended
+			ended = UserInputService.InputEnded:Connect(function(release)
+				if release.UserInputType ~= kind then
+					return
+				end
+				ended:Disconnect()
+				row.BackgroundColor3 = dark
+				local shift = math.floor((release.Position.Y - startY) / step + 0.5)
+				if shift ~= 0 then
+					move(i, i + shift)
+				end
+			end)
+		end)
+	end
+
+	box.Size = UDim2.new(1, 0, 0, 42 + #q * 26)
+end
+
+puffPatch.bqRun = function()
+	local timer = getTimer("Blender")
+	if timer and os.time() < timer then
+		return
+	end
+	if gameApi:Cache().BlenderState then
+		useBlender(nil, nil, nil, nil, true)
+		return
+	end
+	local q = puffPatch.bqLoad()
+	local current, finished = nil, false
+	for _, e in ipairs(q) do
+		if not e.skip then
+			if e.done < e.n then
+				current = e
+				break
+			end
+			finished = true
+		end
+	end
+	if not current then
+		if finished and cfg.toys.bqloop then
+			for _, e in ipairs(q) do
+				e.done = 0
+			end
+			puffPatch.bqSave(q)
+		end
+		return
+	end
+	useBlender(current.item, current.n - current.done, false, "Blender Queue:")
+	local order = gameApi:Cache().BlenderState
+	if order and order.Recipe == current.item then
+		local fresh = puffPatch.bqLoad()
+		for _, e in ipairs(fresh) do
+			if e.id == current.id and e.item == current.item then
+				e.done += order.Count
+				break
+			end
+		end
+		puffPatch.bqSave(fresh)
+	end
+end
+
+puffPatch.bqUI = function(tab)
+	local folder = tab.AddFolder("Auto Blender", true)
+	local amount = 1
+	folder.AddSwitch("Auto Blender Queue", nil, "toys", "bq", { Tooltip = "Crafts the queued items\nfrom top to bottom" })
+	folder.AddSwitch("Loop Queue", nil, "toys", "bqloop", { Tooltip = "Restarts the queue after\nevery item is finished" })
+	folder.AddDropdown("Item", { "RedExtract", "BlueExtract", "Enzymes", "Oil", "Glue", "TropicalDrink", "Gumdrops", "MoonCharm", "Glitter", "StarJelly" }, nil, nil, "toys", "bqitem")
+	folder.AddTextBox("Amount (default 1)", function(v)
+		amount = math.max(math.floor(tonumber(v) or 1), 1)
+	end)
+	folder.AddButton("+ Add to queue", function()
+		local q = puffPatch.bqLoad()
+		table.insert(q, { id = HttpService:GenerateGUID(false), item = cfg.toys.bqitem, n = amount, done = 0, skip = false })
+		puffPatch.bqSave(q)
+	end)
+
+	local box = Instance.new("Frame")
+	box.BackgroundTransparency = 1
+	puffPatch.bqBox = box
+	folder.AddCustom(box)
+
+	folder.AddButton("Reset progress", function()
+		local q = puffPatch.bqLoad()
+		for _, e in ipairs(q) do
+			e.done = 0
+		end
+		puffPatch.bqSave(q)
+	end)
+	folder.AddButton("Clear finished", function()
+		local q = puffPatch.bqLoad()
+		for i = #q, 1, -1 do
+			if q[i].done >= q[i].n then
+				table.remove(q, i)
+			end
+		end
+		puffPatch.bqSave(q)
+	end)
+	folder.AddButton("Clear all", function()
+		puffPatch.bqSave({})
+	end)
+	puffPatch.bqShow()
+end
 
 puffPatch.craftLabel = function(text)
 	local label = controls and controls["Next Craft"]
@@ -59622,6 +59903,7 @@ do
 													v140.Theme = v136.Theme
 													v140.Description = description
 													v140.Title = v136.Name
+													v140.NPC = npc
 
 													if not (v140.Type ~= "Farm" or not autoquest.ants or not (not not (state.bees >= 15) and v139.Zone == "Ant Field")) then
 														v140.Type = "Ant"
@@ -59688,6 +59970,10 @@ do
 					local tool_ = nil
 
 					table.sort(data2, function(v134, v135)
+						local d1, d2 = v134.NPC == "Dapper Bear", v135.NPC == "Dapper Bear"
+						if d1 ~= d2 then
+							return d1
+						end
 						return v134.Type == "Ant" and v135.Type == "Rage"
 					end)
 
@@ -60877,6 +61163,10 @@ do
 				end
 
 				table.sort(data, function(v134, v135)
+					local d1, d2 = v134.NPC == "Dapper Bear", v135.NPC == "Dapper Bear"
+					if d1 ~= d2 then
+						return d1
+					end
 					if questData.Current then
 						if not (v134.Title ~= questData.Current.Title or v134.Description ~= questData.Current.Description) then
 							return true
@@ -63968,6 +64258,10 @@ do
 			puffPatch.run()
 		end
 
+		if cfg.toys.bq then
+			puffPatch.bqRun()
+		end
+
 		local autofarm = cfg.autofarm
 		local toys = cfg.toys
 
@@ -66616,6 +66910,8 @@ which bees and get all 3 targets if
 				editRoute(cfg.toys.routeitem, true)
 			end, 120)
 
+			puffPatch.bqUI(toys)
+
 			local dapperShopFolder = toys.AddFolder("Dapper Bear Shop", true)
 			controls["Auto Beequips"] = dapperShopFolder.AddSwitch("Auto Buy Beequips", nil, "misc", "bqbuy")
 
@@ -67691,12 +67987,7 @@ more accurate dodging]],
 					else
 						writefile("atlas-" .. localPlayer.Name .. ".json", config2 .. ".json")
 						task.wait(0.1)
-						-- reload the local copy, not the original Atlas from GitHub
-						if isfile("viet69.lua") then
-							loadstring(readfile("viet69.lua"))()
-						else
-							ui.Notify("Config", "Saved. Rejoin and run your script again to load " .. config2)
-						end
+						loadstring(game:HttpGet("https://raw.githubusercontent.com/khoale1478/khoabss/main/script.lua"))()
 					end
 				end, 86)
 
