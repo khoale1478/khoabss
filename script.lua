@@ -63039,11 +63039,87 @@ do
 							goTo(locations.Mountaintop, "Mountaintop")
 							task.wait(0.5)
 
+							-- [PATCH] bam nut trong shop UI (vd "Buy for 46.1B Honey", "Leave Shop") bang cach fire signal cua nut
+							local function pressGui(pattern)
+								local pg = localPlayer:FindFirstChildOfClass("PlayerGui")
+
+								if not pg then
+									return false
+								end
+
+								for _, d in ipairs(pg:GetDescendants()) do
+									if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Visible and string.match(d.Text, pattern) then
+										local shown = true
+										local b = nil
+										local node = d
+
+										while node and node ~= pg do
+											if node:IsA("GuiObject") and not node.Visible then
+												shown = false
+											end
+
+											if node:IsA("ScreenGui") and not node.Enabled then
+												shown = false
+											end
+
+											if not b and node:IsA("GuiButton") then
+												b = node
+											end
+
+											node = node.Parent
+										end
+
+										if shown and b then
+											for _, signalName in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down" }) do
+												local signal = b[signalName]
+
+												if getconnections then
+													local conns = getconnections(signal)
+
+													if #conns > 0 then
+														for _, conn in ipairs(conns) do
+															pcall(function()
+																conn:Fire()
+															end)
+														end
+
+														return true
+													end
+												elseif firesignal and signalName == "MouseButton1Click" then
+													local ok = pcall(firesignal, signal)
+
+													if ok then
+														return true
+													end
+												end
+											end
+										end
+								end
+								end
+
+								return false
+							end
+
 							local slotsBefore = playerData.Totals.Purchases.HiveSlots or 0
 							local slotCallOk, slotResult = pcall(gameApi.Event, gameApi, "ItemPackageEvent", "Purchase", slotPackage)
 							task.wait(0.5)
 							gameApi:CacheUpdate()
 							local slotsAfter = gameApi:Cache().Totals.Purchases.HiveSlots or 0
+
+							-- [PATCH] server tra ve false -> bam nut "Buy for ..." trong shop UI nhu nguoi choi that
+							if not (slotsAfter > slotsBefore or (slotCallOk and slotResult)) then
+								if pressGui("^Buy for") then
+									task.wait(1)
+									gameApi:CacheUpdate()
+									slotsAfter = gameApi:Cache().Totals.Purchases.HiveSlots or 0
+									logger.log("Hive slot: pressed Buy button", slotsAfter > slotsBefore and "(ok)" or "(no change)")
+								else
+									logger.warn("Hive slot: Buy button not found in shop UI")
+								end
+							end
+
+							-- thoat shop de UI khong bi ket (thanh cong hay that bai deu thoat)
+							pressGui("^Leave Shop")
 
 							-- thanh cong neu so slot tang (hoac server tra ve true)
 							if slotsAfter > slotsBefore or (slotCallOk and slotResult) then
