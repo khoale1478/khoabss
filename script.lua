@@ -707,6 +707,14 @@ local cfg = {
 		printereggs = false,
 		nectarcondenser = false,
 		nectars = false,
+		altmats = false,
+		altmats_jellymin = 30,
+		altmats_bloommin = 1,
+		altmats_oil = true,
+		altmats_jelly = true,
+		altmats_bloom = true,
+		altmats_cloud = true,
+		altmats_cloudmin = 4,
 	},
 	webhook = {
 		enabled = false,
@@ -57122,6 +57130,109 @@ puffPatch.gather = function(item, needed)
 	return false
 end
 
+-- [PATCH] Alt Mats: Oil / Jelly Beans / Bloom Shaker tren timer rieng, Cloud Vial theo so cloud trong field
+puffPatch.altMats = {}
+
+local function altMatsRoll(kind)
+	if kind == "jelly" then
+		-- dung dung theo so giay o slider, khong random nua (truoc la random toi 5 phut nen it lan hon mong doi)
+		local interval = math.clamp(math.floor(tonumber(cfg.toys.altmats_jellymin) or 30), 30, 300)
+		puffPatch.altMats.nextJelly = os.clock() + interval
+	elseif kind == "bloom" then
+		local minM = math.clamp(math.floor(tonumber(cfg.toys.altmats_bloommin) or 1), 1, 5)
+		puffPatch.altMats.nextBloom = os.clock() + math.random(minM * 60, 300)
+	end
+end
+
+local function altMatsTick()
+	if not cfg.toys.altmats then
+		return
+	end
+
+	local now = os.clock()
+
+	-- Oil: 1 cai moi X phut (co dinh, khong random)
+	local oilInterval = 600 -- Oil co dinh 10 phut
+	if not puffPatch.altMats.nextOil then
+		puffPatch.altMats.nextOil = now + oilInterval
+	end
+	if now >= puffPatch.altMats.nextOil then
+		if cfg.toys.altmats_oil ~= false and inventory:Use("Oil") then
+			logger.log("Alt Mats: using Oil")
+		end
+		puffPatch.altMats.nextOil = now + oilInterval
+	end
+
+	-- Jelly Beans: random tu Min den 5 phut
+	if not puffPatch.altMats.nextJelly then
+		altMatsRoll("jelly")
+	end
+	if now >= puffPatch.altMats.nextJelly then
+		if cfg.toys.altmats_jelly ~= false then
+			if inventory:Use("Jelly Beans") then
+				logger.log("Alt Mats: using Jelly Beans")
+			else
+				logger.log("Alt Mats: no Jelly Beans in toy bar to use")
+			end
+		end
+		altMatsRoll("jelly")
+	end
+
+	-- Bloom Shaker: random tu Min den 5 phut (ten item chua xac nhan trong source, co the can doi lai)
+	if not puffPatch.altMats.nextBloom then
+		altMatsRoll("bloom")
+	end
+	if now >= puffPatch.altMats.nextBloom then
+		if cfg.toys.altmats_bloom ~= false and inventory:Use("Bloom Shaker") then
+			logger.log("Alt Mats: using Bloom Shaker")
+		end
+		altMatsRoll("bloom")
+	end
+
+	-- Cloud Vial: field de dem/dung co the chon thu cong (altmats_cloudfield), mac dinh theo Follow Player
+	if cfg.toys.altmats_cloud ~= false then
+		local chosenField = cfg.toys.altmats_cloudfield
+		local useChosen = chosenField and chosenField ~= "None"
+
+		local followedField = nil
+
+		if useChosen then
+			followedField = { Name = chosenField }
+		elseif cfg.misc.follow and cfg.misc.follow ~= "None" then
+			followedField = state.followfield
+			local followedPlayer = workspace:FindFirstChild(cfg.misc.follow)
+
+			-- chua co state.followfield thi lay field hien tai cua nguoi dang follow
+			if not followedField and followedPlayer and followedPlayer:FindFirstChild("HumanoidRootPart") then
+				followedField = getFieldAt(followedPlayer.HumanoidRootPart.Position)
+			end
+		end
+
+		local character = localPlayer.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+
+		-- acc phai dang dung trong dung field do (du la field tu chon hay field cua nguoi dang follow)
+		if followedField and root and getFieldAt(root.Position) and getFieldAt(root.Position).Name == followedField.Name then
+			local threshold = tonumber(cfg.toys.altmats_cloudmin) or 4
+			local count = 0
+
+			for k in pairs(tracked.clouds) do
+				local plane = k:FindFirstChild("Plane")
+				local planeField = plane and getFieldAt(plane.Position)
+				if planeField and planeField.Name == followedField.Name then
+					count += 1
+				end
+			end
+
+			if count < threshold then
+				if inventory:Use("Cloud Vial") then
+					logger.log("Alt Mats: using Cloud Vial (" .. count .. "/6 in " .. followedField.Name .. ")")
+				end
+			end
+		end
+	end
+end
+
 local function destroyTotems()
 	for k in pairs(tracked.totems) do
 		local Part = k:FindFirstChild("Part")
@@ -65108,6 +65219,12 @@ do
 	end
 
 	-- [PATCH] Puff Focus watcher
+	threads:Add("altmats", function()
+		while task.wait(5) do
+			pcall(altMatsTick)
+		end
+	end)
+
 	threads:Add("puffwatch", function()
 		while task.wait(1) do
 			pcall(function()
@@ -66144,6 +66261,26 @@ which bees and get all 3 targets if
 			table.insert(turpSwitches, TurpFarm.AddSwitch("Maintain Field Boost (Home Field)", nil, "puffshrooms", "maintainfield", { Tooltip = "Only while puffs exist in the Priority Field.\nUses only the boosters/dice selected in Allowed Boosters below" }))
 			TurpFarm.AddSlider("Minimum Field Boost To Farm", nil, 1, 4, "puffshrooms", "boostmin", { Left = true })
 			TurpFarm.AddSlider("Wanted Field Boost", nil, 1, 4, "puffshrooms", "boostwanted", { Left = true })
+			local AltMats = controls.farming.AddFolder("Alt Mats", true)
+			-- cu config luu dang chuoi ("30", "1") -> doi sang so cho thanh keo
+			cfg.toys.altmats_jellymin = math.clamp(math.floor(tonumber(cfg.toys.altmats_jellymin) or 30), 30, 300)
+			cfg.toys.altmats_bloommin = math.clamp(math.floor(tonumber(cfg.toys.altmats_bloommin) or 1), 1, 5)
+			for _, key in ipairs({ "altmats_oil", "altmats_jelly", "altmats_bloom", "altmats_cloud" }) do
+				if cfg.toys[key] == nil then
+					cfg.toys[key] = true
+				end
+			end
+
+			AltMats.AddSwitch("Auto Use Alt Mats", nil, "toys", "altmats")
+			AltMats.AddSwitch("Oil (every 10 min)", nil, "toys", "altmats_oil")
+			AltMats.AddSwitch("Jelly Beans", nil, "toys", "altmats_jelly")
+			AltMats.AddSlider("Jelly Beans (secs)", nil, 30, 300, "toys", "altmats_jellymin", { Left = true })
+			AltMats.AddSwitch("Bloom Shaker", nil, "toys", "altmats_bloom")
+			AltMats.AddSlider("Bloom Shaker Min (mins)", nil, 1, 5, "toys", "altmats_bloommin", { Left = true })
+			AltMats.AddSwitch("Cloud Vial", nil, "toys", "altmats_cloud")
+			AltMats.AddSlider("Cloud Vial: Use Below (count)", nil, 1, 6, "toys", "altmats_cloudmin", { Left = true })
+			AltMats.AddDropdown("Cloud Vial Field", availableFields, true, nil, "toys", "altmats_cloudfield", { Field = true, Start = "None", Width = 250, Tooltip = "None: dung field cua nguoi dang follow (Follow Player)\nChon field khac: luon dung field do, khong can Follow Player" })
+
 			TurpFarm.AddDropdown("Allowed Boosters", { "Field Booster", "Blue Field Booster", "Red Field Booster", "Loaded Dice", "Smooth Dice", "Field Dice", "Glitter" }, nil, nil, "puffshrooms", "boostallowed", { Multiple = true })
 			table.insert(turpSwitches, TurpFarm.AddSwitch("Use Mats While Puffs Exist", nil, "puffshrooms", "usemats", { Tooltip = "Stops using mats when no puff is around" }))
 			TurpFarm.AddDropdown("Puff Mats", { "Super Smoothie", "Purple Potion", "Red Extract", "Blue Extract", "Glue", "Oil", "Enzymes", "Tropical Drink", "Jelly Beans" }, nil, nil, "puffshrooms", "matslist", { Multiple = true })
